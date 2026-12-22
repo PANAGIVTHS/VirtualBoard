@@ -3,6 +3,7 @@
 // Supports READ/WRITE widths 1, 2, 4, 9, 18 (TDP) and 36 (SDP), INIT_xx / INITP_xx, INIT_A/B,
 // SRVAL_A/B, WRITE_FIRST / READ_FIRST / NO_CHANGE, optional output registers (DOx_REG) with
 // RSTREG_PRIORITY, and the IS_*_INVERTED parameters. INIT_FILE and collision checks are not modelled.
+// Written as whole-word read-modify-write so both Verilator and Yosys (CXXRTL) handle it well.
 module RAMB18E1 #(
   parameter integer DOA_REG = 0,
   parameter integer DOB_REG = 0,
@@ -129,53 +130,62 @@ module RAMB18E1 #(
 );
   reg [15:0] mem [0:1023];
   reg [1:0] memp [0:1023];
-
+  localparam [16383:0] INIT_D = {INIT_3F, INIT_3E, INIT_3D, INIT_3C, INIT_3B, INIT_3A, INIT_39, INIT_38, INIT_37, INIT_36, INIT_35, INIT_34, INIT_33, INIT_32, INIT_31, INIT_30, INIT_2F, INIT_2E, INIT_2D, INIT_2C, INIT_2B, INIT_2A, INIT_29, INIT_28, INIT_27, INIT_26, INIT_25, INIT_24, INIT_23, INIT_22, INIT_21, INIT_20, INIT_1F, INIT_1E, INIT_1D, INIT_1C, INIT_1B, INIT_1A, INIT_19, INIT_18, INIT_17, INIT_16, INIT_15, INIT_14, INIT_13, INIT_12, INIT_11, INIT_10, INIT_0F, INIT_0E, INIT_0D, INIT_0C, INIT_0B, INIT_0A, INIT_09, INIT_08, INIT_07, INIT_06, INIT_05, INIT_04, INIT_03, INIT_02, INIT_01, INIT_00};
+  localparam [2047:0] INIT_P = {INITP_07, INITP_06, INITP_05, INITP_04, INITP_03, INITP_02, INITP_01, INITP_00};
   localparam SDP = (RAM_MODE == "SDP");
   localparam integer RWA = READ_WIDTH_A, RWB = READ_WIDTH_B, WWA = WRITE_WIDTH_A, WWB = WRITE_WIDTH_B;
 
-  task init_row(input integer r, input [255:0] v);
-    integer j;
-    for (j = 0; j < 16; j = j + 1) mem[r * 16 + j] = v[j * 16 +: 16];
-  endtask
-  task init_prow(input integer r, input [255:0] v);
-    integer j;
-    for (j = 0; j < 128; j = j + 1) memp[r * 128 + j] = v[j * 2 +: 2];
-  endtask
+  integer i;
+  initial begin
+    for (i = 0; i < 1024; i = i + 1) begin
+      mem[i] = INIT_D[i * 16 +: 16];
+      memp[i] = INIT_P[i * 2 +: 2];
+    end
+  end
 
-  // Read `w` bits at address `a`; result laid out as {DOP[1:0], DO[15:0]}.
-  function [17:0] rd(input [13:0] a, input integer w);
-    reg [15:0] d;
-    reg [1:0] dp;
+  // Read `w` bits at address `a` from word {wp, wd}; result laid out as {DOP[1:0], DO[15:0]}.
+  function [17:0] rd(input [15:0] wd, input [1:0] wp, input [13:0] a, input integer w);
     begin
-      d = mem[a[13:4]];
-      dp = memp[a[13:4]];
       case (w)
-        1: rd = {17'b0, d[a[3:0]]};
-        2: rd = {16'b0, d[{a[3:1], 1'b0} +: 2]};
-        4: rd = {14'b0, d[{a[3:2], 2'b0} +: 4]};
-        9: rd = {1'b0, dp[a[3]], 8'b0, d[{a[3], 3'b0} +: 8]};
-        default: rd = {dp, d};
+        1: rd = {17'b0, wd[a[3:0]]};
+        2: rd = {16'b0, wd >> {a[3:1], 1'b0}} & 18'h3;
+        4: rd = {14'b0, wd >> {a[3:2], 2'b0}} & 18'hF;
+        9: rd = {1'b0, wp[a[3]], 8'b0, (a[3] ? wd[15:8] : wd[7:0])};
+        default: rd = {wp, wd};
       endcase
     end
   endfunction
 
-  task wr(input [13:0] a, input integer w, input [15:0] di, input [1:0] dip, input [1:0] we);
-    reg [9:0] k;
+  // Write mask / data for a `w`-bit write at address `a` (all positioned within the 16-bit word).
+  function [35:0] wmask(input [13:0] a, input integer w, input [1:0] we);  // {pmask[1:0], 0, mask[15:0], ...}
+    reg [15:0] m;
+    reg [1:0] pm;
     begin
-      k = a[13:4];
+      m = 16'h0;
+      pm = 2'b0;
       case (w)
-        1: if (we[0]) mem[k][a[3:0]] = di[0];
-        2: if (we[0]) mem[k][{a[3:1], 1'b0} +: 2] = di[1:0];
-        4: if (we[0]) mem[k][{a[3:2], 2'b0} +: 4] = di[3:0];
-        9: if (we[0]) begin mem[k][{a[3], 3'b0} +: 8] = di[7:0]; memp[k][a[3]] = dip[0]; end
+        1: if (we[0]) m = 16'h1 << a[3:0];
+        2: if (we[0]) m = 16'h3 << {a[3:1], 1'b0};
+        4: if (we[0]) m = 16'hF << {a[3:2], 2'b0};
+        9: if (we[0]) begin m = a[3] ? 16'hFF00 : 16'h00FF; pm = a[3] ? 2'b10 : 2'b01; end
         18: begin
-          if (we[0]) begin mem[k][7:0] = di[7:0]; memp[k][0] = dip[0]; end
-          if (we[1]) begin mem[k][15:8] = di[15:8]; memp[k][1] = dip[1]; end
+          if (we[0]) begin m = m | 16'h00FF; pm = pm | 2'b01; end
+          if (we[1]) begin m = m | 16'hFF00; pm = pm | 2'b10; end
         end
         default: ;
       endcase
+      wmask = {pm, 18'b0, m};
     end
-  endtask
+  endfunction
+  function [17:0] wdata(input [13:0] a, input integer w, input [15:0] di, input [1:0] dip);  // {p, d}
+    case (w)
+      1: wdata = {2'b0, 16'h0 | (di[0] << a[3:0])};
+      2: wdata = {2'b0, 16'h0 | (di[1:0] << {a[3:1], 1'b0})};
+      4: wdata = {2'b0, 16'h0 | (di[3:0] << {a[3:2], 2'b0})};
+      9: wdata = a[3] ? {dip[0], 1'b0, di[7:0], 8'h00} : {1'b0, dip[0], 8'h00, di[7:0]};
+      default: wdata = {dip, di};
+    endcase
+  endfunction
 
   // Width-masked set/reset value
   function [17:0] srv(input [17:0] v, input integer w);
@@ -188,83 +198,7 @@ module RAMB18E1 #(
     endcase
   endfunction
 
-  reg [17:0] lat_a, lat_b, reg_a, reg_b;  // output latches / optional output registers
-  initial begin
-    init_row(0, INIT_00);
-    init_row(1, INIT_01);
-    init_row(2, INIT_02);
-    init_row(3, INIT_03);
-    init_row(4, INIT_04);
-    init_row(5, INIT_05);
-    init_row(6, INIT_06);
-    init_row(7, INIT_07);
-    init_row(8, INIT_08);
-    init_row(9, INIT_09);
-    init_row(10, INIT_0A);
-    init_row(11, INIT_0B);
-    init_row(12, INIT_0C);
-    init_row(13, INIT_0D);
-    init_row(14, INIT_0E);
-    init_row(15, INIT_0F);
-    init_row(16, INIT_10);
-    init_row(17, INIT_11);
-    init_row(18, INIT_12);
-    init_row(19, INIT_13);
-    init_row(20, INIT_14);
-    init_row(21, INIT_15);
-    init_row(22, INIT_16);
-    init_row(23, INIT_17);
-    init_row(24, INIT_18);
-    init_row(25, INIT_19);
-    init_row(26, INIT_1A);
-    init_row(27, INIT_1B);
-    init_row(28, INIT_1C);
-    init_row(29, INIT_1D);
-    init_row(30, INIT_1E);
-    init_row(31, INIT_1F);
-    init_row(32, INIT_20);
-    init_row(33, INIT_21);
-    init_row(34, INIT_22);
-    init_row(35, INIT_23);
-    init_row(36, INIT_24);
-    init_row(37, INIT_25);
-    init_row(38, INIT_26);
-    init_row(39, INIT_27);
-    init_row(40, INIT_28);
-    init_row(41, INIT_29);
-    init_row(42, INIT_2A);
-    init_row(43, INIT_2B);
-    init_row(44, INIT_2C);
-    init_row(45, INIT_2D);
-    init_row(46, INIT_2E);
-    init_row(47, INIT_2F);
-    init_row(48, INIT_30);
-    init_row(49, INIT_31);
-    init_row(50, INIT_32);
-    init_row(51, INIT_33);
-    init_row(52, INIT_34);
-    init_row(53, INIT_35);
-    init_row(54, INIT_36);
-    init_row(55, INIT_37);
-    init_row(56, INIT_38);
-    init_row(57, INIT_39);
-    init_row(58, INIT_3A);
-    init_row(59, INIT_3B);
-    init_row(60, INIT_3C);
-    init_row(61, INIT_3D);
-    init_row(62, INIT_3E);
-    init_row(63, INIT_3F);
-    init_prow(0, INITP_00);
-    init_prow(1, INITP_01);
-    init_prow(2, INITP_02);
-    init_prow(3, INITP_03);
-    init_prow(4, INITP_04);
-    init_prow(5, INITP_05);
-    init_prow(6, INITP_06);
-    init_prow(7, INITP_07);
-    lat_a = INIT_A; reg_a = INIT_A;
-    lat_b = INIT_B; reg_b = INIT_B;
-  end
+  reg [17:0] lat_a = INIT_A, lat_b = INIT_B, reg_a = INIT_A, reg_b = INIT_B;
 
   wire clka = CLKARDCLK ^ IS_CLKARDCLK_INVERTED;
   wire clkb = CLKBWRCLK ^ IS_CLKBWRCLK_INVERTED;
@@ -277,63 +211,92 @@ module RAMB18E1 #(
 
   generate if (!SDP) begin : g_tdp
     // ---------------- port A
-    always @(posedge clka) begin : port_a
-      reg [17:0] old;
-      if (ena) begin
-        old = rd(ADDRARDADDR, RWA);
-        if (WWA != 0 && |WEA) wr(ADDRARDADDR, WWA, DIADI, DIPADIP, WEA);
-        if (rstram_a) lat_a <= srv(SRVAL_A, RWA);
-        else if (RWA != 0) begin
-          if (!(|WEA) || WWA == 0) lat_a <= old;
-          else if (WRITE_MODE_A == "WRITE_FIRST") lat_a <= rd(ADDRARDADDR, RWA);
-          else if (WRITE_MODE_A == "READ_FIRST") lat_a <= old;
-          // NO_CHANGE: keep the latch
-        end
+    wire [9:0] ka = ADDRARDADDR[13:4];
+    wire [15:0] olda = mem[ka];
+    wire [1:0] oldpa = memp[ka];
+    wire wea = WWA != 0 && |WEA;
+    wire [35:0] ma = wmask(ADDRARDADDR, WWA, WEA);
+    wire [17:0] da = wdata(ADDRARDADDR, WWA, DIADI, DIPADIP);
+    wire [15:0] newa = (olda & ~ma[15:0]) | (da[15:0] & ma[15:0]);
+    wire [1:0] newpa = (oldpa & ~ma[35:34]) | (da[17:16] & ma[35:34]);
+    // Write ports exist only for ports with a write width (an unused port's clock is often tied
+    // to 0, and Yosys 0.71 crashes on an initialised memory with a constant-clock write port).
+    if (WWA != 0) begin : g_wa
+      always @(posedge clka) if (ena && wea) begin
+        mem[ka] <= newa;
+        memp[ka] <= newpa;
+      end
+    end
+    always @(posedge clka) if (ena) begin
+      if (rstram_a) lat_a <= srv(SRVAL_A, RWA);
+      else if (RWA != 0) begin
+        if (!wea) lat_a <= rd(olda, oldpa, ADDRARDADDR, RWA);
+        else if (WRITE_MODE_A == "WRITE_FIRST") lat_a <= rd(newa, newpa, ADDRARDADDR, RWA);
+        else if (WRITE_MODE_A == "READ_FIRST") lat_a <= rd(olda, oldpa, ADDRARDADDR, RWA);
+        // NO_CHANGE: keep the latch
       end
     end
     // ---------------- port B
-    always @(posedge clkb) begin : port_b
-      reg [17:0] old;
-      if (enb) begin
-        old = rd(ADDRBWRADDR, RWB);
-        if (WWB != 0 && |WEBWE[1:0]) wr(ADDRBWRADDR, WWB, DIBDI, DIPBDIP, WEBWE[1:0]);
-        if (rstram_b) lat_b <= srv(SRVAL_B, RWB);
-        else if (RWB != 0) begin
-          if (!(|WEBWE[1:0]) || WWB == 0) lat_b <= old;
-          else if (WRITE_MODE_B == "WRITE_FIRST") lat_b <= rd(ADDRBWRADDR, RWB);
-          else if (WRITE_MODE_B == "READ_FIRST") lat_b <= old;
-        end
+    wire [9:0] kb = ADDRBWRADDR[13:4];
+    wire [15:0] oldb = mem[kb];
+    wire [1:0] oldpb = memp[kb];
+    wire web = WWB != 0 && |WEBWE[1:0];
+    wire [35:0] mb = wmask(ADDRBWRADDR, WWB, WEBWE[1:0]);
+    wire [17:0] db = wdata(ADDRBWRADDR, WWB, DIBDI, DIPBDIP);
+    wire [15:0] newb = (oldb & ~mb[15:0]) | (db[15:0] & mb[15:0]);
+    wire [1:0] newpb = (oldpb & ~mb[35:34]) | (db[17:16] & mb[35:34]);
+    if (WWB != 0) begin : g_wb
+      always @(posedge clkb) if (enb && web) begin
+        mem[kb] <= newb;
+        memp[kb] <= newpb;
+      end
+    end
+    always @(posedge clkb) if (enb) begin
+      if (rstram_b) lat_b <= srv(SRVAL_B, RWB);
+      else if (RWB != 0) begin
+        if (!web) lat_b <= rd(oldb, oldpb, ADDRBWRADDR, RWB);
+        else if (WRITE_MODE_B == "WRITE_FIRST") lat_b <= rd(newb, newpb, ADDRBWRADDR, RWB);
+        else if (WRITE_MODE_B == "READ_FIRST") lat_b <= rd(oldb, oldpb, ADDRBWRADDR, RWB);
       end
     end
   end else begin : g_sdp
     // ---------------- simple dual port: read on A, write on B (36-bit wide when the width is 36)
-    always @(posedge clkb) begin : port_w
-      reg [9:0] k;
-      if (enb) begin
-        if (WWB == 36) begin
-          k = {ADDRBWRADDR[13:5], 1'b0};
-          if (WEBWE[0]) begin mem[k][7:0] = DIADI[7:0]; memp[k][0] = DIPADIP[0]; end
-          if (WEBWE[1]) begin mem[k][15:8] = DIADI[15:8]; memp[k][1] = DIPADIP[1]; end
-          if (WEBWE[2]) begin mem[k + 1][7:0] = DIBDI[7:0]; memp[k + 1][0] = DIPBDIP[0]; end
-          if (WEBWE[3]) begin mem[k + 1][15:8] = DIBDI[15:8]; memp[k + 1][1] = DIPBDIP[1]; end
-        end else if (|WEBWE[1:0]) begin
-          wr(ADDRBWRADDR, WWB, DIBDI, DIPBDIP, WEBWE[1:0]);
+    wire wide_w = WWB == 36;
+    wire [9:0] kw = wide_w ? {ADDRBWRADDR[13:5], 1'b0} : ADDRBWRADDR[13:4];
+    wire [15:0] oldw0 = mem[kw], oldw1 = mem[kw | 10'd1];
+    wire [1:0] oldpw0 = memp[kw], oldpw1 = memp[kw | 10'd1];
+    wire [35:0] mw = wmask(ADDRBWRADDR, WWB, WEBWE[1:0]);
+    wire [17:0] dw = wdata(ADDRBWRADDR, WWB, DIBDI, DIPBDIP);
+    wire [15:0] m0 = {{8{WEBWE[1]}}, {8{WEBWE[0]}}}, m1 = {{8{WEBWE[3]}}, {8{WEBWE[2]}}};
+    if (WWB != 0) begin : g_w
+    always @(posedge clkb) if (enb) begin
+      if (wide_w) begin
+        if (|WEBWE[1:0]) begin
+          mem[kw] <= (oldw0 & ~m0) | (DIADI & m0);
+          memp[kw] <= (oldpw0 & ~WEBWE[1:0]) | (DIPADIP & WEBWE[1:0]);
         end
+        if (|WEBWE[3:2]) begin
+          mem[kw | 10'd1] <= (oldw1 & ~m1) | (DIBDI & m1);
+          memp[kw | 10'd1] <= (oldpw1 & ~WEBWE[3:2]) | (DIPBDIP & WEBWE[3:2]);
+        end
+      end else if (|WEBWE[1:0]) begin
+        mem[kw] <= (oldw0 & ~mw[15:0]) | (dw[15:0] & mw[15:0]);
+        memp[kw] <= (oldpw0 & ~mw[35:34]) | (dw[17:16] & mw[35:34]);
       end
     end
-    always @(posedge clka) begin : port_r
-      reg [9:0] k;
-      if (ena) begin
-        if (rstram_a) begin
-          lat_a <= srv(SRVAL_A, RWA == 36 ? 18 : RWA);
-          lat_b <= srv(SRVAL_B, RWA == 36 ? 18 : RWA);
-        end else if (RWA == 36) begin
-          k = {ADDRARDADDR[13:5], 1'b0};
-          lat_a <= {memp[k], mem[k]};
-          lat_b <= {memp[k + 1], mem[k + 1]};
-        end else begin
-          lat_a <= rd(ADDRARDADDR, RWA);
-        end
+    end
+    wire [9:0] kr = RWA == 36 ? {ADDRARDADDR[13:5], 1'b0} : ADDRARDADDR[13:4];
+    wire [15:0] r0 = mem[kr], r1 = mem[kr | 10'd1];
+    wire [1:0] rp0 = memp[kr], rp1 = memp[kr | 10'd1];
+    always @(posedge clka) if (ena) begin
+      if (rstram_a) begin
+        lat_a <= srv(SRVAL_A, RWA == 36 ? 18 : RWA);
+        lat_b <= srv(SRVAL_B, RWA == 36 ? 18 : RWA);
+      end else if (RWA == 36) begin
+        lat_a <= {rp0, r0};
+        lat_b <= {rp1, r1};
+      end else begin
+        lat_a <= rd(r0, rp0, ADDRARDADDR, RWA);
       end
     end
   end endgenerate

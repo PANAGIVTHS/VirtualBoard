@@ -23,6 +23,7 @@ struct ProjectConfig {
     std::string vga_mode;
     std::vector<std::string> verilator_args;
     std::vector<std::string> defines;
+    std::vector<std::string> primitives;  // extra stand-in folders (relative to the project)
 
     static std::optional<ProjectConfig> load(const fs::path& file, std::string* err);
 };
@@ -50,6 +51,13 @@ struct Project {
 // primitives with stand-ins), look for a file defining them in neighbouring folders: Vivado
 // projects often reference sources from sibling directories. Adds what it finds to `proj`.
 void resolve_missing_modules(Project& proj, const std::set<std::string>& skip);
+
+// Directory to run the simulation (and the Yosys build) in. $readmemh/$readmemb file names are
+// resolved like Vivado does: relative to the project, or else by file name anywhere in the
+// project (Vivado finds memory files added to the project by name). The directory mirrors the
+// project's top-level entries and adds links for such files. Returns the project root itself
+// when no link is needed.
+fs::path prepare_run_dir(const Project& proj, const fs::path& run_dir, std::vector<std::string>* notes);
 
 // `top_override` (from --top) beats vboard.toml which beats auto-detection.
 std::optional<Project> discover_project(const fs::path& dir, const std::string& top_override, std::string* err);

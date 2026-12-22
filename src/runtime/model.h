@@ -24,6 +24,16 @@ public:
     virtual ~Model() = default;
     virtual void eval() = 0;
     virtual void set_time_ps(uint64_t ps) = 0;
+    // False when the model has no notion of time ($time), so set_time_ps() can be skipped.
+    virtual bool uses_time() const { return true; }
+    // Exact falling-edge shortcut (CXXRTL backend): when the model has proven that a falling
+    // edge on this input port changes nothing, skip_falling() updates its edge-detection state
+    // instead of a full eval().
+    virtual bool can_skip_falling(int port) const {
+        (void)port;
+        return false;
+    }
+    virtual void skip_falling(int port) { (void)port; }
     virtual const std::vector<PortInfo>& ports() const = 0;
     virtual bool got_finish() const = 0;
     virtual bool trace_supported() const { return false; }

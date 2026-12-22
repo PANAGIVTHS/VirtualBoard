@@ -63,6 +63,8 @@ struct SimOptions {
     bool realtime = true;
     std::string trace_path;
     bool verbose = false;
+    bool fast_edges = false;  // replay no-op falling edges instead of eval() (opt-in, see sim.cpp)
+    bool deterministic = false;  // headless: brightness windows follow simulated time only
 };
 
 class Sim {
@@ -85,6 +87,8 @@ public:
     bool step();
     void tick();  // periodic peripheral housekeeping
     void apply_inputs();
+    // Close the LED / 7-segment brightness windows now (deterministic end-of-run readout).
+    void close_windows();
 
     // Headless scripting: change a switch / button at a simulated time (applied in tick()).
     // kind: 0 switch, 1 button, 2 "other pin" input
@@ -139,6 +143,10 @@ private:
     uint64_t evals_ = 0;
     uint64_t skipped_ = 0;
     bool edge_skip_ = false;
+    bool uses_time_ = true;
+    long debug_ports_ = 0;
+    std::string debug_last_;
+    void debug_print_ports(uint64_t t);
     std::vector<uint8_t> before_;
 };
 

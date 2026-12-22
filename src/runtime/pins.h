@@ -38,9 +38,17 @@ public:
         bool ch = false;
         uint8_t* snap = snap_.data();
         for (auto& w : ports_) {
-            if (w.n == 1) {  // the common case: scalar or <= 8-bit ports
+            if (w.n == 1) {  // Verilator: scalar or <= 8-bit ports
                 if (*w.p != snap[w.off]) {
                     snap[w.off] = *w.p;
+                    ch = true;
+                }
+            } else if (w.n == 4) {  // CXXRTL chunks / Verilator 32-bit ports
+                uint32_t a, b;
+                std::memcpy(&a, w.p, 4);
+                std::memcpy(&b, snap + w.off, 4);
+                if (a != b) {
+                    std::memcpy(snap + w.off, &a, 4);
                     ch = true;
                 }
             } else if (std::memcmp(w.p, snap + w.off, w.n) != 0) {

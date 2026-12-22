@@ -25,6 +25,7 @@ static void usage() {
                  "  --uart-send TEXT      send TEXT to the design's UART RX (\\n and \\r escapes)\n"
                  "  --ps2-type KEYS       type on the PS/2 keyboard, e.g. 'abc{up}{enter}'\n"
                  "  --fast | --realtime   run as fast as possible / throttle to wall clock\n"
+                 "  --fast-edges          skip no-op falling-edge evals (faster; verified, not proven exact)\n"
                  "  --trace FILE          FST waveform (needs a build with tracing)\n"
                  "  --state FILE          remember switch positions in FILE\n"
                  "  --title TEXT          window title\n"
@@ -148,6 +149,7 @@ int sim_main(int argc, char** argv, ModelFactory make_model) {
         else if (a == "--uart-send") uart_send.push_back(next());
         else if (a == "--ps2-type") ps2_type.push_back(next());
         else if (a == "--fast") opt.realtime = false;
+        else if (a == "--fast-edges") opt.fast_edges = true;
         else if (a == "--realtime") opt.realtime = true;
         else if (a == "--trace") opt.trace_path = next();
         else if (a == "--state") state_path = next();
@@ -167,6 +169,7 @@ int sim_main(int argc, char** argv, ModelFactory make_model) {
         }
     }
     opt.verbose = verbose;
+    opt.deterministic = headless;
     if (wiring_path.empty()) {
         usage();
         return 1;
@@ -261,7 +264,8 @@ int sim_main(int argc, char** argv, ModelFactory make_model) {
     }
     double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 
-    // Summary of the other peripherals
+    // Summary of the other peripherals (independent of host speed)
+    sim.close_windows();
     auto& sh = sim.shared();
     if (sim.leds()) {
         auto lv = sim.leds()->levels();

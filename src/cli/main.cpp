@@ -37,6 +37,10 @@ void usage() {
         "  --time-ms T        (headless) simulated time limit\n"
         "  --threads N        Verilator model threads (default 1)\n"
         "  --rebuild          ignore the build cache\n"
+        "  --cxxrtl           EXPERIMENTAL: compile with Yosys CXXRTL instead of Verilator (often several\n"
+        "                     times faster; needs yosys + yosys-config; less battle-tested)\n"
+        "  --fast-edges       ~1.3x faster: replay falling edges that only touch bookkeeping\n"
+        "                     (verified at runtime, not proven exact; off by default)\n"
         "  -v, --verbose      more output\n",
         VBOARD_VERSION);
 }
@@ -44,7 +48,8 @@ void usage() {
 struct Args {
     std::string cmd, dir, board, top, trace, dump, frames, time_ms;
     std::vector<std::string> sets, ats, uart_send, ps2_type;
-    bool headless = false, fast = false, realtime = false, rebuild = false, verbose = false;
+    bool headless = false, fast = false, realtime = false, rebuild = false, verbose = false, fast_edges = false,
+         cxxrtl = false;
     int threads = 1;
 };
 
@@ -72,6 +77,8 @@ bool parse_args(int argc, char** argv, Args& a) {
         else if (s == "--uart-send") a.uart_send.push_back(val());
         else if (s == "--ps2-type") a.ps2_type.push_back(val());
         else if (s == "--fast") a.fast = true;
+        else if (s == "--fast-edges") a.fast_edges = true;
+        else if (s == "--cxxrtl") a.cxxrtl = true;
         else if (s == "--realtime") a.realtime = true;
         else if (s == "--rebuild") a.rebuild = true;
         else if (s == "--threads") a.threads = std::max(1, std::atoi(val().c_str()));
@@ -90,7 +97,12 @@ bool parse_args(int argc, char** argv, Args& a) {
 }
 
 int cmd_boards(const Paths& paths) {
-    auto files = list_board_files(paths.boards_dir);
+    std::vector<fs::path> files;
+    std::set<std::string> seen;
+    std::error_code ec;
+    for (auto& d : board_search_path(paths, fs::current_path(ec)))
+        for (auto& f : list_board_files(d))
+            if (seen.insert(f.stem().string()).second) files.push_back(f);
     if (files.empty()) {
         error("no board presets in %s", paths.boards_dir.string().c_str());
         return 1;
@@ -117,13 +129,22 @@ int cmd_boards(const Paths& paths) {
 std::optional<Board> pick_board(const Paths& paths, const Project& proj, const std::string& requested, std::string* how) {
     std::string name = !requested.empty() ? requested : proj.cfg.board;
     std::string err;
+    auto board_dirs = board_search_path(paths, proj.root);
     if (!name.empty()) {
         fs::path f = name;
-        if (f.extension() != ".toml" || !fs::exists(f)) f = paths.boards_dir / (name + ".toml");
+        if (f.extension() != ".toml" || !fs::exists(f)) {
+            f = paths.boards_dir / (name + ".toml");
+            for (auto& d : board_dirs)
+                if (fs::exists(d / (name + ".toml"))) {
+                    f = d / (name + ".toml");
+                    break;
+                }
+        }
         auto b = Board::load(f, &err);
         if (!b) {
             std::string list;
-            for (auto& x : list_board_files(paths.boards_dir)) list += " " + x.stem().string();
+            for (auto& d : board_dirs)
+                for (auto& x : list_board_files(d)) list += " " + x.stem().string();
             error("unknown board '%s' (available:%s)", name.c_str(), list.c_str());
             return std::nullopt;
         }
@@ -134,7 +155,12 @@ std::optional<Board> pick_board(const Paths& paths, const Project& proj, const s
     std::optional<Board> best;
     int best_score = 0;
     bool tie = false;
-    for (auto& f : list_board_files(paths.boards_dir)) {
+    std::vector<fs::path> board_files;
+    std::set<std::string> seen;
+    for (auto& d : board_dirs)
+        for (auto& f : list_board_files(d))
+            if (seen.insert(f.stem().string()).second) board_files.push_back(f);
+    for (auto& f : board_files) {
         auto b = Board::load(f, &err);
         if (!b) continue;
         int s = board_match_score(*b, proj.xdc);
@@ -160,6 +186,7 @@ struct Prepared {
     ResolveResult wiring;
     std::set<std::string> missing;  // modules with neither a source nor a stand-in
     std::set<std::string> standins;
+    std::map<std::string, fs::path> addon_standins;  // stand-ins from add-on folders
 };
 
 std::optional<Prepared> prepare(const Paths& paths, const Args& a, bool print) {
@@ -174,17 +201,21 @@ std::optional<Prepared> prepare(const Paths& paths, const Args& a, bool print) {
     if (!board) return std::nullopt;
     Prepared p{*proj, *board, resolve_wiring(*board, proj->xdc, proj->cfg.wire), {}, {}};
     if (!proj->cfg.vga_mode.empty()) p.wiring.wiring.vga.mode = proj->cfg.vga_mode;
+    auto prim_dirs = primitive_search_path(paths, p.proj);
     {
         std::set<std::string> standins;
         for (auto& m : proj->db.undefined_from(proj->top))
-            if (fs::exists(paths.primitives_dir / (m + ".sv")) || fs::exists(paths.primitives_dir / (m + ".v")))
-                standins.insert(m);
+            if (!find_standin(prim_dirs, m).empty()) standins.insert(m);
         resolve_missing_modules(p.proj, standins);
     }
     for (auto& m : p.proj.db.undefined_from(p.proj.top)) {
-        if (fs::exists(paths.primitives_dir / (m + ".sv")) || fs::exists(paths.primitives_dir / (m + ".v")))
-            p.standins.insert(m);
-        else p.missing.insert(m);
+        fs::path f = find_standin(prim_dirs, m);
+        if (f.empty()) {
+            p.missing.insert(m);
+            continue;
+        }
+        p.standins.insert(m);
+        if (f.parent_path() != fs::weakly_canonical(paths.primitives_dir)) p.addon_standins[m] = f;
     }
     if (print) {
         info("project %s", proj->root.string().c_str());
@@ -202,8 +233,12 @@ void print_warnings(const Prepared& p) {
     for (auto& w : p.wiring.warnings) warn("%s", w.c_str());
     for (auto& n : p.wiring.notes)
         if (n.find("Other pins") != std::string::npos) info("note: %s", n.c_str());
+    for (auto& [m, f] : p.addon_standins) info("note: %s comes from add-on %s", m.c_str(), f.string().c_str());
     for (auto& m : p.missing)
-        warn("module %s is not in the sources and has no vboard stand-in; Verilator will fail", m.c_str());
+        warn("module %s is not in the sources and has no stand-in. If it is vendor IP or a primitive, add a "
+             "behavioural model as %s/vboard/primitives/%s.sv (this project) or %s/primitives/%s.sv (all "
+             "projects)",
+             m.c_str(), p.proj.root.string().c_str(), m.c_str(), user_config_dir().string().c_str(), m.c_str());
 }
 
 int cmd_check(const Paths& paths, const Args& a) {
@@ -276,8 +311,25 @@ int cmd_run(const Paths& paths, const Args& a) {
     bo.trace = !a.trace.empty();
     bo.threads = a.threads;
     bo.verbose = a.verbose;
+    bo.cxxrtl = a.cxxrtl;
+    if (a.cxxrtl) {
+        if (bo.trace) warn("--trace is not supported with --cxxrtl yet; ignoring it");
+        bo.trace = false;
+        warn("--cxxrtl is experimental: faster, but not yet as thoroughly checked as the default Verilator backend");
+    }
     std::string err;
     auto res = build_project(p->proj, paths, bo, &err);
+    if (!res && bo.cxxrtl) {
+        // The experimental backend never leaves you without a simulation: fall back to Verilator.
+        std::string first = split(err, '\n')[0];
+        warn("--cxxrtl: %s", first.c_str());
+        for (auto& line : split(err, '\n'))
+            if (line != first && !trim(line).empty()) info("  %s", trim(line).c_str());
+        warn("falling back to the default Verilator backend");
+        bo.cxxrtl = false;
+        err.clear();
+        res = build_project(p->proj, paths, bo, &err);
+    }
     if (!res) {
         error("%s", err.c_str());
         return 1;
@@ -297,6 +349,7 @@ int cmd_run(const Paths& paths, const Args& a) {
     if (!a.dump.empty()) argv_s.insert(argv_s.end(), {"--dump-frames", a.dump});
     if (!a.trace.empty()) argv_s.insert(argv_s.end(), {"--trace", fs::absolute(a.trace).string()});
     if (a.fast) argv_s.push_back("--fast");
+    if (a.fast_edges) argv_s.push_back("--fast-edges");
     if (a.realtime) argv_s.push_back("--realtime");
     if (a.verbose) argv_s.push_back("--verbose");
     for (auto& s : a.sets) argv_s.insert(argv_s.end(), {"--set", s});
@@ -305,8 +358,10 @@ int cmd_run(const Paths& paths, const Args& a) {
     for (auto& s : a.ps2_type) argv_s.insert(argv_s.end(), {"--ps2-type", s});
     if (!a.headless) argv_s.insert(argv_s.end(), {"--state", (res->work_dir / "switches.txt").string()});
 
-    // $readmemh paths are usually relative to the project directory.
-    if (chdir(p->proj.root.c_str()) != 0) warn("cannot chdir to %s", p->proj.root.c_str());
+    // $readmemh paths resolve from the project directory (or the run directory with links to
+    // memory files referenced by name only, see prepare_run_dir).
+    fs::path run_dir = res->run_dir.empty() ? p->proj.root : res->run_dir;
+    if (chdir(run_dir.c_str()) != 0) warn("cannot chdir to %s", run_dir.c_str());
     std::vector<char*> argv_c;
     for (auto& s : argv_s) argv_c.push_back(s.data());
     argv_c.push_back(nullptr);

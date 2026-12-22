@@ -1,6 +1,7 @@
 #include "gen/project.h"
 
 #include <algorithm>
+#include <regex>
 #include <set>
 
 #include "common/third_party_toml.h"
@@ -41,6 +42,7 @@ std::optional<ProjectConfig> ProjectConfig::load(const fs::path& file, std::stri
     c.xdc = toml_strs(t.get("xdc"));
     c.verilator_args = toml_strs(t.get("verilator_args"));
     c.defines = toml_strs(t.get("defines"));
+    c.primitives = toml_strs(t.get("primitives"));
     if (auto w = t["wire"].as_table())
         for (auto& [k, v] : *w)
             if (auto s = v.value<std::string>()) c.wire[std::string(k.str())] = *s;
@@ -321,6 +323,56 @@ void resolve_missing_modules(Project& proj, const std::set<std::string>& skip) {
         }
         if (!added) break;
     }
+}
+
+fs::path prepare_run_dir(const Project& proj, const fs::path& run_dir, std::vector<std::string>* notes) {
+    std::error_code ec;
+    // 1. file names used by $readmemh / $readmemb
+    static const std::regex re(R"re(\$readmem[hb]\s*\(\s*"([^"]+)")re");
+    std::set<std::string> wanted;
+    for (auto& src : proj.sources)
+        if (auto t = read_file(src))
+            for (auto it = std::sregex_iterator(t->begin(), t->end(), re); it != std::sregex_iterator(); ++it)
+                wanted.insert((*it)[1]);
+    // 2. which of them don't resolve from the project root
+    std::map<std::string, fs::path> links;  // name (relative path as written) -> file
+    for (auto& w : wanted) {
+        fs::path wp(w);
+        if (wp.is_absolute() || fs::exists(proj.root / wp, ec)) continue;
+        std::vector<fs::path> found;
+        fs::recursive_directory_iterator it(proj.root, fs::directory_options::skip_permission_denied, ec), end;
+        for (; it != end; it.increment(ec)) {
+            if (ec) break;
+            if (it->is_directory(ec)) {
+                std::string n = it->path().filename().string();
+                if (!n.empty() && n[0] == '.') it.disable_recursion_pending();
+                continue;
+            }
+            if (it->path().filename() == wp.filename()) found.push_back(it->path());
+        }
+        std::sort(found.begin(), found.end());
+        if (found.empty()) {
+            if (notes) notes->push_back("$readmem file \"" + w + "\" not found in the project; the memory stays empty");
+            continue;
+        }
+        links[w] = found.front();
+        if (notes)
+            notes->push_back("$readmem \"" + w + "\" -> " + fs::relative(found.front(), proj.root, ec).string() +
+                             (found.size() > 1 ? " (" + std::to_string(found.size()) + " candidates, using the first)" : ""));
+    }
+    if (links.empty()) return proj.root;
+    // 3. run directory: links to every top-level entry of the project, plus the memory files
+    fs::remove_all(run_dir, ec);
+    fs::create_directories(run_dir, ec);
+    for (auto& e : fs::directory_iterator(proj.root, ec))
+        fs::create_symlink(e.path(), run_dir / e.path().filename(), ec);
+    for (auto& [name, file] : links) {
+        fs::path dst = run_dir / name;
+        fs::create_directories(dst.parent_path(), ec);
+        fs::remove(dst, ec);
+        fs::create_symlink(file, dst, ec);
+    }
+    return run_dir;
 }
 
 }  // namespace vb

@@ -87,6 +87,7 @@ module MMCME2_ADV #(
   output CLKINSTOPPED,
   output CLKFBSTOPPED
 );
+`ifndef YOSYS
   // Output clocks are toggled by the vboard scheduler through these registers.
   reg [7:0] vb_clk /*verilator public_flat_rw*/;
   reg vb_locked /*verilator public_flat_rw*/;
@@ -106,6 +107,37 @@ module MMCME2_ADV #(
     vboard_clkgen_output(5, CLKOUT5_DIVIDE, CLKOUT5_PHASE, CLKOUT5_DUTY_CYCLE);
     vboard_clkgen_output(6, CLKOUT6_DIVIDE, CLKOUT6_PHASE, CLKOUT6_DUTY_CYCLE);
   end
+`else
+  // vboard CXXRTL backend: vboard turns vb_clk / vb_locked into top-level inputs (Yosys
+  // `expose -input`) and reads the configuration from the constant vb_cfg_* wires.
+  (* keep *) wire [7:0] vb_clk;
+  (* keep *) wire vb_locked;
+  (* keep *) wire [7:0] vb_cfg_kind = 8'd2;
+  (* keep *) wire [31:0] vb_cfg_clkin_ps = $rtoi(CLKIN1_PERIOD * 1000.0 + 0.5);
+  (* keep *) wire [31:0] vb_cfg_mult_milli = $rtoi(CLKFBOUT_MULT_F * 1000.0 + 0.5);
+  (* keep *) wire [31:0] vb_cfg_divclk = DIVCLK_DIVIDE;
+  (* keep *) wire [31:0] vb_cfg_div0_milli = $rtoi(CLKOUT0_DIVIDE_F * 1000.0 + 0.5);
+  (* keep *) wire [31:0] vb_cfg_phase0_milli = $rtoi(CLKOUT0_PHASE * 1000.0);
+  (* keep *) wire [31:0] vb_cfg_duty0_milli = $rtoi(CLKOUT0_DUTY_CYCLE * 1000.0 + 0.5);
+  (* keep *) wire [31:0] vb_cfg_div1_milli = $rtoi(CLKOUT1_DIVIDE * 1000.0 + 0.5);
+  (* keep *) wire [31:0] vb_cfg_phase1_milli = $rtoi(CLKOUT1_PHASE * 1000.0);
+  (* keep *) wire [31:0] vb_cfg_duty1_milli = $rtoi(CLKOUT1_DUTY_CYCLE * 1000.0 + 0.5);
+  (* keep *) wire [31:0] vb_cfg_div2_milli = $rtoi(CLKOUT2_DIVIDE * 1000.0 + 0.5);
+  (* keep *) wire [31:0] vb_cfg_phase2_milli = $rtoi(CLKOUT2_PHASE * 1000.0);
+  (* keep *) wire [31:0] vb_cfg_duty2_milli = $rtoi(CLKOUT2_DUTY_CYCLE * 1000.0 + 0.5);
+  (* keep *) wire [31:0] vb_cfg_div3_milli = $rtoi(CLKOUT3_DIVIDE * 1000.0 + 0.5);
+  (* keep *) wire [31:0] vb_cfg_phase3_milli = $rtoi(CLKOUT3_PHASE * 1000.0);
+  (* keep *) wire [31:0] vb_cfg_duty3_milli = $rtoi(CLKOUT3_DUTY_CYCLE * 1000.0 + 0.5);
+  (* keep *) wire [31:0] vb_cfg_div4_milli = $rtoi(CLKOUT4_DIVIDE * 1000.0 + 0.5);
+  (* keep *) wire [31:0] vb_cfg_phase4_milli = $rtoi(CLKOUT4_PHASE * 1000.0);
+  (* keep *) wire [31:0] vb_cfg_duty4_milli = $rtoi(CLKOUT4_DUTY_CYCLE * 1000.0 + 0.5);
+  (* keep *) wire [31:0] vb_cfg_div5_milli = $rtoi(CLKOUT5_DIVIDE * 1000.0 + 0.5);
+  (* keep *) wire [31:0] vb_cfg_phase5_milli = $rtoi(CLKOUT5_PHASE * 1000.0);
+  (* keep *) wire [31:0] vb_cfg_duty5_milli = $rtoi(CLKOUT5_DUTY_CYCLE * 1000.0 + 0.5);
+  (* keep *) wire [31:0] vb_cfg_div6_milli = $rtoi(CLKOUT6_DIVIDE * 1000.0 + 0.5);
+  (* keep *) wire [31:0] vb_cfg_phase6_milli = $rtoi(CLKOUT6_PHASE * 1000.0);
+  (* keep *) wire [31:0] vb_cfg_duty6_milli = $rtoi(CLKOUT6_DUTY_CYCLE * 1000.0 + 0.5);
+`endif
   wire vb_run = ~(RST ^ IS_RST_INVERTED) & ~(PWRDWN ^ IS_PWRDWN_INVERTED);
   assign CLKFBOUT = 1'b0;
   assign CLKFBOUTB = 1'b1;

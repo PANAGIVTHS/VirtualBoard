@@ -29,6 +29,7 @@ struct SimClock {
     enum class Skip { Calibrating, Yes, No } skip = Skip::Calibrating;
     int calib_count = 0;
     int calib_restarts = 0;
+    bool exact_fall_skip = false;  // every target is a port the model proved falling-edge inert
     std::vector<std::pair<uint32_t, uint8_t>> fall_writes;  // (byte offset in model state, value)
 
     void reset() {
@@ -57,7 +58,9 @@ struct SimClock {
     // Apply the edge at `next` and schedule the following one.
     void toggle() {
         level = !level;
-        for (auto& t : targets) t.set(level);
+        if (targets.size() == 1) targets[0].set(level);
+        else
+            for (auto& t : targets) t.set(level);
         if (level) {
             ++rising_edges;
         } else {
@@ -111,6 +114,15 @@ public:
     // Apply everything due at `t`. Returns false when nothing is scheduled.
     bool advance_to(uint64_t t) {
         if (t == std::numeric_limits<uint64_t>::max()) return false;
+        // Fast path: a single clock, no one-shot events (the usual board-clock-only design).
+        if (clocks.size() == 1 && events.empty()) {
+            SimClock& c = clocks[0];
+            c.toggle();
+            lone_falling = c.level ? -1 : 0;
+            next_ = c.next;
+            now = t;
+            return true;
+        }
         int edges = 0, falling = -1;
         uint64_t nt = std::numeric_limits<uint64_t>::max();
         for (size_t i = 0; i < clocks.size(); ++i) {

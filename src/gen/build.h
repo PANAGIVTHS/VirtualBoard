@@ -28,20 +28,37 @@ struct BuildOptions {
     bool trace = false;     // compile FST tracing support
     bool force = false;     // ignore the cache
     bool verbose = false;
+    bool cxxrtl = false;    // experimental Yosys CXXRTL backend instead of Verilator
 };
 
 struct BuildResult {
     fs::path sim_exe;
+    fs::path run_dir;       // where to start the simulator ($readmem paths resolve from here)
     fs::path work_dir;      // per-project cache directory
     bool cached = false;
     std::vector<std::string> verilator_warnings;
 };
+
+// Add-on folders, searched in this order (first match wins):
+//   <project>/vboard/primitives, extra folders from vboard.toml `primitives = [...]`,
+//   $XDG_CONFIG_HOME/vboard/primitives (~/.config/vboard/primitives), then vboard's built-in ones.
+// A stand-in is a Verilog file named after the module it replaces (<MODULE>.sv or .v).
+std::vector<fs::path> primitive_search_path(const Paths& paths, const Project& proj);
+// Same idea for board presets: <project>/vboard/boards, ~/.config/vboard/boards, built-in.
+std::vector<fs::path> board_search_path(const Paths& paths, const fs::path& project_root);
+fs::path user_config_dir();
+// The stand-in file for a module, or empty.
+fs::path find_standin(const std::vector<fs::path>& dirs, const std::string& module);
 
 // Per-project cache directory (wiring files, saved switch state, build output).
 fs::path project_cache_dir(const Paths& paths, const Project& proj);
 
 std::optional<BuildResult> build_project(const Project& proj, const Paths& paths, const BuildOptions& opt,
                                          std::string* err);
+std::optional<BuildResult> build_project_cxxrtl(const Project& proj, const Paths& paths, const BuildOptions& opt,
+                                                std::string* err);
+std::string generate_cxxrtl_glue(const std::vector<std::pair<std::string, std::string>>& fast_fall);
+std::vector<std::pair<std::string, std::string>> cxxrtl_fast_fall_ports(const std::string& generated_code);
 
 // Port declarations parsed from a Verilator-generated model header.
 struct ModelPort {

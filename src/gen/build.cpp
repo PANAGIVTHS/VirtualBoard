@@ -58,6 +58,45 @@ Paths Paths::locate() {
     return p;
 }
 
+fs::path user_config_dir() {
+    if (const char* x = std::getenv("XDG_CONFIG_HOME")) return fs::path(x) / "vboard";
+    if (const char* h = std::getenv("HOME")) return fs::path(h) / ".config" / "vboard";
+    return {};
+}
+
+std::vector<fs::path> primitive_search_path(const Paths& paths, const Project& proj) {
+    std::error_code ec;
+    std::vector<fs::path> dirs;
+    auto add = [&](const fs::path& d) {
+        if (!d.empty() && fs::is_directory(d, ec)) dirs.push_back(fs::weakly_canonical(d, ec));
+    };
+    add(proj.root / "vboard" / "primitives");
+    for (auto& d : proj.cfg.primitives) add(proj.root / d);
+    if (!user_config_dir().empty()) add(user_config_dir() / "primitives");
+    add(paths.primitives_dir);
+    return dirs;
+}
+
+std::vector<fs::path> board_search_path(const Paths& paths, const fs::path& project_root) {
+    std::error_code ec;
+    std::vector<fs::path> dirs;
+    auto add = [&](const fs::path& d) {
+        if (!d.empty() && fs::is_directory(d, ec)) dirs.push_back(d);
+    };
+    if (!project_root.empty()) add(project_root / "vboard" / "boards");
+    if (!user_config_dir().empty()) add(user_config_dir() / "boards");
+    add(paths.boards_dir);
+    return dirs;
+}
+
+fs::path find_standin(const std::vector<fs::path>& dirs, const std::string& module) {
+    std::error_code ec;
+    for (auto& d : dirs)
+        for (const char* ext : {".sv", ".v"})
+            if (fs::exists(d / (module + ext), ec)) return d / (module + ext);
+    return {};
+}
+
 fs::path project_cache_dir(const Paths& paths, const Project& proj) {
     std::string name;
     for (char c : proj.root.filename().string()) name += std::isalnum(static_cast<unsigned char>(c)) ? c : '_';
@@ -218,9 +257,15 @@ static uint64_t hash_dir(uint64_t h, const fs::path& d) {
 
 std::optional<BuildResult> build_project(const Project& proj, const Paths& paths, const BuildOptions& opt,
                                          std::string* err) {
+    if (opt.cxxrtl) return build_project_cxxrtl(proj, paths, opt, err);
     std::error_code ec;
     BuildResult res;
     res.work_dir = project_cache_dir(paths, proj);
+    {
+        std::vector<std::string> notes;
+        res.run_dir = prepare_run_dir(proj, res.work_dir / "run", &notes);
+        for (auto& n : notes) info("note: %s", n.c_str());
+    }
     fs::path obj = res.work_dir / "obj";
     fs::path glue = res.work_dir / "vboard_glue.cpp";
     res.sim_exe = obj / "vsim";
@@ -244,7 +289,12 @@ std::optional<BuildResult> build_project(const Project& proj, const Paths& paths
                                      "-Wno-fatal", "-Wno-lint", "-Wno-style", "-Wno-TIMESCALEMOD", "-Wno-MULTITOP",
                                      "-Wno-STMTDLY", "-Wno-INITIALDLY", "--no-timing",
                                      "--top-module", proj.top, "--prefix", "Vmodel", "--Mdir", obj.string(),
-                                     "-o", "vsim", "-y", paths.primitives_dir.string(), "+libext+.v+.sv"};
+                                     "-o", "vsim", "+libext+.v+.sv"};
+    auto prim_dirs = primitive_search_path(paths, proj);
+    for (auto& d : prim_dirs) {
+        args.push_back("-y");
+        args.push_back(d.string());
+    }
     if (opt.threads > 1) {
         args.push_back("--threads");
         args.push_back(std::to_string(opt.threads));
@@ -278,7 +328,7 @@ std::optional<BuildResult> build_project(const Project& proj, const Paths& paths
             auto ext = lower(e.path().extension().string());
             if (ext == ".vh" || ext == ".svh") h = hash_file(h, e.path());
         }
-    h = hash_dir(h, paths.primitives_dir);
+    for (auto& d : prim_dirs) h = hash_dir(h, d);
     h = hash_file(h, paths.include_dir / "runtime" / "model.h");
     h = hash_file(h, paths.include_dir / "runtime" / "glue_support.h");
     // The runtime is a shared library with a stable interface (model.h), so rebuilding it does not

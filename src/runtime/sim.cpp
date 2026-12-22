@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <set>
 #include <thread>
 
@@ -144,7 +145,15 @@ bool Sim::start(std::string* err) {
     }
     shared_.tracing = tracing_;
     shared_.finished = false;
-    edge_skip_ = model_->edge_skip_allowed() && model_->state_ptr() && !std::getenv("VBOARD_NO_EDGE_SKIP");
+    uses_time_ = model_->uses_time();
+    if (const char* d = std::getenv("VBOARD_DEBUG_PORTS")) debug_ports_ = std::atol(d);
+    for (auto& c : sched_.clocks) {
+        c.exact_fall_skip = !c.targets.empty();
+        for (auto& tg : c.targets) c.exact_fall_skip = c.exact_fall_skip && model_->can_skip_falling(tg.port);
+    }
+    // Opt-in: replaying falling edges is verified but not proven exact for logic that uses a
+    // clock's level combinationally (e.g. `assign x = clk & en` with en changing later).
+    edge_skip_ = opt_.fast_edges && model_->edge_skip_allowed() && model_->state_ptr();
     if (edge_skip_) {
         // Clocks with falling-edge logic never skip. Board clocks are matched by port name; any
         // negedge on an internal signal could be a derived clock, so clock-manager outputs
@@ -343,6 +352,11 @@ bool Sim::step() {
     uint64_t t = sched_.next_time();
     if (!sched_.advance_to(t)) return false;
     int lf = sched_.lone_falling;
+    if (lf >= 0 && sched_.clocks[static_cast<size_t>(lf)].exact_fall_skip && !tracing_) {
+        for (auto& tg : sched_.clocks[static_cast<size_t>(lf)].targets) model_->skip_falling(tg.port);
+        ++skipped_;
+        return true;
+    }
     if (edge_skip_ && lf >= 0 && !tracing_) {
         SimClock& c = sched_.clocks[static_cast<size_t>(lf)];
         // Re-verify one in 1024 skipped edges with a real eval (falls through to calibration code).
@@ -402,10 +416,11 @@ bool Sim::step() {
             return true;
         }
     }
-    model_->set_time_ps(t);
+    if (uses_time_) model_->set_time_ps(t);
     model_->eval();
     ++evals_;
     if (tracing_) model_->trace_dump(t);
+    if (debug_ports_ > 0) debug_print_ports(t);
     if (watch_.changed()) {
         if (vga_) vga_->on_change(t);
         if (leds_) leds_->on_change(t);
@@ -414,6 +429,32 @@ bool Sim::step() {
                 if (extra_out_) extra_out_->on_change(t);
     }
     return true;
+}
+
+// VBOARD_DEBUG_PORTS=N: print every output port after the first N evals whose outputs changed.
+void Sim::debug_print_ports(uint64_t t) {
+    std::string line;
+    for (auto& p : model_->ports()) {
+        if (p.dir == PortDir::In) continue;
+        uint64_t v = 0;
+        std::memcpy(&v, p.data, std::min<size_t>(p.bytes, 8));
+        if (p.width < 64) v &= (1ull << p.width) - 1;
+        line += strprintf(" %s=%llx", p.name, static_cast<unsigned long long>(v));
+    }
+    if (line == debug_last_) return;
+    debug_last_ = line;
+    std::fprintf(stderr, "t=%.3fus%s\n", t / 1e6, line.c_str());
+    --debug_ports_;
+}
+
+void Sim::close_windows() {
+    uint64_t t = sched_.now;
+    if (t <= win_start_ps_) return;
+    if (leds_) leds_->window(t);
+    if (seg_) seg_->window(t);
+    if (extra_out_) extra_out_->window(t);
+    win_start_ps_ = t;
+    win_start_wall_ = std::chrono::steady_clock::now();
 }
 
 void Sim::schedule_input(uint64_t t_ps, int kind, int index, bool value) {
@@ -450,8 +491,10 @@ void Sim::tick() {
     if (ps2_) ps2_->tick(t, sched_);
     auto wall = Clock::now();
     const uint64_t window_ps = 16667ull * 1000 * 1000;  // 1/60 s
+    // Interactive runs also close a window after 100 ms of wall time so slow designs still update
+    // the UI; headless runs use simulated time only so their output doesn't depend on host speed.
     if (t - win_start_ps_ >= window_ps ||
-        (t > win_start_ps_ && wall - win_start_wall_ > std::chrono::milliseconds(100))) {
+        (!opt_.deterministic && t > win_start_ps_ && wall - win_start_wall_ > std::chrono::milliseconds(100))) {
         if (leds_) leds_->window(t);
         if (seg_) seg_->window(t);
         if (extra_out_) extra_out_->window(t);

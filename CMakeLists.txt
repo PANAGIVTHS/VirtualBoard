@@ -36,7 +36,8 @@ add_library(vboard_core STATIC
   src/wiring/resolve.cpp
   src/gen/verilog_scan.cpp
   src/gen/project.cpp
-  src/gen/build.cpp)
+  src/gen/build.cpp
+  src/gen/build_cxxrtl.cpp)
 target_include_directories(vboard_core PUBLIC src third_party/tomlplusplus ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_compile_options(vboard_core PRIVATE ${WARN})
 
