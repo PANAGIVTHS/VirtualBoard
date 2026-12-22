@@ -144,8 +144,9 @@ set_property PACKAGE_PIN TX [get_ports txd]
     CHECK_EQ(w.leds[0].binds[0].str(), "led[0]");
     CHECK_EQ(w.leds[1].binds[0].str(), "led[1]");
     CHECK_EQ(w.uart.tx[0].port, "txd");
-    // warnings: unknown pin ZZ9 and the 8 ns vs 100 MHz clock mismatch
-    CHECK_EQ(r.warnings.size(), 2u);
+    // the 8 ns vs 100 MHz clock mismatch is a warning; pin ZZ9 becomes an "other pin"
+    CHECK_EQ(r.warnings.size(), 1u);
+    CHECK(w.extra.size() == 1 && w.extra[0].name == "nowhere[0]" && w.extra[0].pin == "ZZ9");
     CHECK_EQ(board_match_score(*b, x), 8);
 
     // Wiring TOML round trip

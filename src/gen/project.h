@@ -3,6 +3,7 @@
 
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -39,7 +40,16 @@ struct Project {
     std::string top_reason;
     Xdc xdc;
     std::vector<std::string> warnings;
+    std::vector<std::string> notes;
+
+    // Add a source file found outside the project directory (see resolve_missing_modules).
+    bool add_source(const fs::path& file);
 };
+
+// For modules the top needs but no source defines (and that are not in `skip`, e.g. vendor
+// primitives with stand-ins), look for a file defining them in neighbouring folders: Vivado
+// projects often reference sources from sibling directories. Adds what it finds to `proj`.
+void resolve_missing_modules(Project& proj, const std::set<std::string>& skip);
 
 // `top_override` (from --top) beats vboard.toml which beats auto-detection.
 std::optional<Project> discover_project(const fs::path& dir, const std::string& top_override, std::string* err);

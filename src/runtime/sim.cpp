@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <set>
 #include <thread>
 
@@ -22,6 +23,8 @@ Sim::Sim(ModelFactory factory, Wiring wiring, SimOptions opt)
     shared_.realtime = opt_.realtime;
     shared_.leds.resize(wiring_.leds.size());
     shared_.seg.resize(wiring_.sevenseg.present ? wiring_.sevenseg.anodes.size() * 8 : 0);
+    shared_.extra_out.resize(wiring_.extra.size());
+    shared_.extra_dir.assign(wiring_.extra.size(), 0);
 }
 
 Sim::~Sim() {
@@ -36,6 +39,8 @@ bool Sim::start(std::string* err) {
     leds_.reset();
     seg_.reset();
     uart_.reset();
+    ps2_.reset();
+    extra_out_.reset();
     sched_ = Scheduler{};
     watch_ = OutputWatch{};
     if (model_) model_->trace_close();
@@ -109,10 +114,11 @@ bool Sim::start(std::string* err) {
             lk.p = g.locked;
             lk.mask = 1;
             uint64_t when = static_cast<uint64_t>(g.clkin_period_ns * 1000.0 * 64);
-            sched_.events.push_back({when, lk, true, g.scope + " LOCKED"});
+            sched_.add_event({when, lk, true, g.scope + " LOCKED"});
         }
     }
     for (auto& c : sched_.clocks) c.reset();
+    sched_.recompute();
     if (sched_.clocks.empty()) report_.push_back("warning: no clock is wired; only combinational logic will update");
 
     // Re-evaluate so the clock-reset values settle before t>0.
@@ -125,6 +131,8 @@ bool Sim::start(std::string* err) {
     if (leds_) leds_->start(0);
     if (seg_) seg_->start(0);
     if (uart_) uart_->start(0);
+    if (ps2_) ps2_->start(0);
+    if (extra_out_) extra_out_->start(0);
 
     if (!opt_.trace_path.empty()) {
         if (model_->trace_supported() && model_->trace_open(opt_.trace_path.c_str())) {
@@ -136,6 +144,32 @@ bool Sim::start(std::string* err) {
     }
     shared_.tracing = tracing_;
     shared_.finished = false;
+    edge_skip_ = model_->edge_skip_allowed() && model_->state_ptr() && !std::getenv("VBOARD_NO_EDGE_SKIP");
+    if (edge_skip_) {
+        // Clocks with falling-edge logic never skip. Board clocks are matched by port name; any
+        // negedge on an internal signal could be a derived clock, so clock-manager outputs
+        // (which have no port) stay on full evals in that case.
+        auto neg = split(model_->negedge_signals(), '\n');
+        bool internal_neg = false;
+        std::set<std::string> neg_ports;
+        for (auto& n : neg) {
+            if (n.empty()) continue;
+            bool is_port = false;
+            for (auto& p : model_->ports()) is_port |= n == p.name;
+            if (is_port) neg_ports.insert(n);
+            else internal_neg = true;
+        }
+        for (auto& c : sched_.clocks) {
+            bool port_clock = false, neg_clock = false;
+            for (auto& t : c.targets)
+                if (t.port >= 0) {
+                    port_clock = true;
+                    neg_clock |= neg_ports.count(model_->ports()[static_cast<size_t>(t.port)].name) > 0;
+                }
+            if (neg_clock || (!port_clock && internal_neg)) c.skip = SimClock::Skip::No;
+        }
+    }
+    skipped_ = 0;
     win_start_ps_ = 0;
     win_start_wall_ = Clock::now();
     stats_wall_ = Clock::now();
@@ -245,6 +279,37 @@ void Sim::bind_all() {
         }
     }
 
+    // PS/2 keyboard
+    if (wiring_.ps2.present) {
+        PinRef c = first(wiring_.ps2.clk, "PS/2 clock", true), d = first(wiring_.ps2.data, "PS/2 data", true);
+        if (c && d) {
+            ps2_ = std::make_unique<Ps2Keyboard>(c, d, &shared_.ps2);
+            shared_.ps2_wired = true;
+            report_.push_back("PS/2 keyboard: " + wiring_.ps2.clk[0].str() + " / " + wiring_.ps2.data[0].str());
+        }
+    }
+    // Other pins: inputs become toggles, outputs indicators
+    extra_in_pins_.assign(wiring_.extra.size(), PinRef{});
+    if (!wiring_.extra.empty()) {
+        std::vector<PinRef> outs(wiring_.extra.size());
+        bool any_out = false;
+        for (size_t i = 0; i < wiring_.extra.size(); ++i) {
+            if (wiring_.extra[i].binds.empty()) continue;
+            PinRef pr = resolve_pin(m, wiring_.extra[i].binds[0], nullptr);
+            if (!pr) continue;
+            if (m.ports()[static_cast<size_t>(pr.port)].dir == PortDir::Out) {
+                outs[i] = pr;
+                any_out = true;
+                shared_.extra_dir[i] = 2;
+            } else {
+                extra_in_pins_[i] = pr;
+                bound_inputs.insert(pr.port);
+                shared_.extra_dir[i] = 1;
+            }
+        }
+        if (any_out) extra_out_ = std::make_unique<Leds>(outs, &shared_.extra_out);
+    }
+
     for (size_t i = 0; i < m.ports().size(); ++i) {
         auto& p = m.ports()[i];
         if (p.dir == PortDir::In && !bound_inputs.count(static_cast<int>(i)))
@@ -263,11 +328,80 @@ void Sim::apply_inputs() {
         bool pressed = i < 64 && ((bt >> i) & 1);
         for (auto& p : btn_pins_[i]) p.set(pressed != btn_active_low_[i]);
     }
+    uint64_t ex = shared_.extra_in.load();
+    for (size_t i = 0; i < extra_in_pins_.size() && i < 64; ++i) extra_in_pins_[i].set((ex >> i) & 1);
 }
+
+// Falling-edge skipping. Most designs only use posedge, yet Verilator needs an eval() on every
+// falling edge just to notice the clock went low (~40% of run time for a 100 MHz board clock).
+// For the first falling edges of each clock we run eval() and record which bytes of the model
+// state it changes; if that is the same constant write every time, later falling edges replay
+// the write instead of calling eval(). Any variation disables skipping for that clock.
+static constexpr int kCalibEdges = 64;
 
 bool Sim::step() {
     uint64_t t = sched_.next_time();
     if (!sched_.advance_to(t)) return false;
+    int lf = sched_.lone_falling;
+    if (edge_skip_ && lf >= 0 && !tracing_) {
+        SimClock& c = sched_.clocks[static_cast<size_t>(lf)];
+        // Re-verify one in 1024 skipped edges with a real eval (falls through to calibration code).
+        if (c.skip == SimClock::Skip::Yes && (++c.calib_count & 1023) == 0) c.skip = SimClock::Skip::Calibrating;
+        if (c.skip == SimClock::Skip::Yes) {
+            uint8_t* st = model_->state_ptr();
+            for (auto& w : c.fall_writes) st[w.first] = w.second;
+            ++skipped_;
+            if (watch_.changed()) {
+                if (vga_) vga_->on_change(t);
+                if (leds_) leds_->on_change(t);
+                if (seg_) seg_->on_change(t);
+                if (uart_) uart_->on_change(t);
+                if (extra_out_) extra_out_->on_change(t);
+            }
+            return true;
+        }
+        if (c.skip == SimClock::Skip::Calibrating) {
+            uint8_t* st = model_->state_ptr();
+            size_t n = model_->state_size();
+            before_.assign(st, st + n);
+            model_->set_time_ps(t);
+            model_->eval();
+            ++evals_;
+            std::vector<std::pair<uint32_t, uint8_t>> w;
+            for (size_t i = 0; i < n; ++i)
+                if (st[i] != before_[i]) w.emplace_back(static_cast<uint32_t>(i), st[i]);
+            bool recheck = c.calib_count >= kCalibEdges;
+            if (c.calib_count == 0) c.fall_writes = std::move(w);
+            else if (w != c.fall_writes && !recheck && ++c.calib_restarts <= 8) {
+                // Start-up transients (reset release, first-cycle settling): start calibrating again.
+                c.fall_writes = std::move(w);
+                c.calib_count = 0;
+            } else if (w != c.fall_writes) {
+                c.skip = SimClock::Skip::No;
+                if (std::getenv("VBOARD_DEBUG_SKIP")) {
+                    std::fprintf(stderr, "%s: falling edge %d differs (%zu vs %zu bytes):", c.name.c_str(), c.calib_count,
+                                 w.size(), c.fall_writes.size());
+                    for (size_t i = 0; i < w.size() && i < 12; ++i) std::fprintf(stderr, " @%u=%02x", w[i].first, w[i].second);
+                    std::fprintf(stderr, "\n");
+                }
+            }
+            if (c.skip != SimClock::Skip::No && (recheck || ++c.calib_count >= kCalibEdges)) c.skip = SimClock::Skip::Yes;
+            if (c.skip == SimClock::Skip::No) shared_.log_line(c.name + ": falling edges change design state; not skipping them");
+            if (!recheck && c.skip == SimClock::Skip::Yes && std::getenv("VBOARD_DEBUG_SKIP"))
+                std::fprintf(stderr, "%s: falling edge = %zu byte writes\n", c.name.c_str(), c.fall_writes.size());
+            if (!recheck && c.skip != SimClock::Skip::Calibrating && opt_.verbose)
+                shared_.log_line(c.name + strprintf(" (%zu bytes)", c.fall_writes.size()) + (c.skip == SimClock::Skip::Yes ? ": falling edges skipped"
+                                                                            : ": falling edges need eval"));
+            if (watch_.changed()) {
+                if (vga_) vga_->on_change(t);
+                if (leds_) leds_->on_change(t);
+                if (seg_) seg_->on_change(t);
+                if (uart_) uart_->on_change(t);
+                if (extra_out_) extra_out_->on_change(t);
+            }
+            return true;
+        }
+    }
     model_->set_time_ps(t);
     model_->eval();
     ++evals_;
@@ -277,22 +411,23 @@ bool Sim::step() {
         if (leds_) leds_->on_change(t);
         if (seg_) seg_->on_change(t);
         if (uart_) uart_->on_change(t);
+                if (extra_out_) extra_out_->on_change(t);
     }
-    if (model_->got_finish()) shared_.finished = true;
     return true;
 }
 
-void Sim::schedule_input(uint64_t t_ps, bool is_button, int index, bool value) {
+void Sim::schedule_input(uint64_t t_ps, int kind, int index, bool value) {
     if (index < 0 || index >= 64) return;
-    timed_.push_back({t_ps, is_button, index, value});
+    timed_.push_back({t_ps, kind, index, value});
     std::stable_sort(timed_.begin(), timed_.end(), [](const TimedInput& a, const TimedInput& b) { return a.t < b.t; });
 }
 
 void Sim::tick() {
     uint64_t t = sched_.now;
+    if (model_->got_finish()) shared_.finished = true;
     while (!timed_.empty() && timed_.front().t <= t) {
         auto& ti = timed_.front();
-        auto& word = ti.is_button ? shared_.buttons : shared_.switches;
+        auto& word = ti.kind == 1 ? shared_.buttons : ti.kind == 2 ? shared_.extra_in : shared_.switches;
         uint64_t m = 1ull << ti.index;
         word = ti.value ? (word.load() | m) : (word.load() & ~m);
         shared_.input_seq++;
@@ -307,16 +442,19 @@ void Sim::tick() {
             if (leds_) leds_->on_change(t);
             if (seg_) seg_->on_change(t);
             if (uart_) uart_->on_change(t);
+                if (extra_out_) extra_out_->on_change(t);
         }
     }
     if (vga_) vga_->tick(t);
     if (uart_) uart_->tick(t, sched_);
+    if (ps2_) ps2_->tick(t, sched_);
     auto wall = Clock::now();
     const uint64_t window_ps = 16667ull * 1000 * 1000;  // 1/60 s
     if (t - win_start_ps_ >= window_ps ||
         (t > win_start_ps_ && wall - win_start_wall_ > std::chrono::milliseconds(100))) {
         if (leds_) leds_->window(t);
         if (seg_) seg_->window(t);
+        if (extra_out_) extra_out_->window(t);
         win_start_ps_ = t;
         win_start_wall_ = wall;
     }
@@ -339,6 +477,7 @@ void Sim::publish_stats(bool force) {
     double dt = std::chrono::duration<double>(wall - stats_wall_).count();
     shared_.sim_ps.store(sched_.now, std::memory_order_relaxed);
     shared_.evals.store(evals_, std::memory_order_relaxed);
+    shared_.skipped.store(skipped_, std::memory_order_relaxed);
     if (vga_) shared_.vga_frames.store(vga_->frames(), std::memory_order_relaxed);
     if (!force && dt < 0.5) return;
     uint64_t edges = sched_.clocks.empty() ? 0 : sched_.clocks[0].rising_edges;

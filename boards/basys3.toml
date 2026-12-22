@@ -127,3 +127,7 @@ active_low = true
 tx = "A18"
 rx = "B18"
 baud = 115200
+
+[ps2]   # USB keyboard on the USB-HID port, presented to the FPGA as PS/2
+clk = "C17"
+data = "B17"

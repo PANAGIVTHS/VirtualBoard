@@ -41,6 +41,7 @@ Wiring skeleton(const Board& b) {
         w.uart.present = true;
         w.uart.baud = b.uart.baud;
     }
+    w.ps2.present = b.ps2.present;
     return w;
 }
 
@@ -69,6 +70,10 @@ std::map<std::string, std::function<Binds*(Wiring&)>> pin_slots(const Board& b) 
         add(b.uart.tx, [](Wiring& w) { return &w.uart.tx; });
         add(b.uart.rx, [](Wiring& w) { return &w.uart.rx; });
     }
+    if (b.ps2.present) {
+        add(b.ps2.clk, [](Wiring& w) { return &w.ps2.clk; });
+        add(b.ps2.data, [](Wiring& w) { return &w.ps2.data; });
+    }
     return m;
 }
 
@@ -87,6 +92,9 @@ std::vector<Binds*> all_lists(Wiring& w) {
     for (auto& s : w.sevenseg.anodes) v.push_back(&s);
     v.push_back(&w.uart.tx);
     v.push_back(&w.uart.rx);
+    v.push_back(&w.ps2.clk);
+    v.push_back(&w.ps2.data);
+    for (auto& e : w.extra) v.push_back(&e.binds);
     return v;
 }
 
@@ -138,6 +146,9 @@ Binds* override_slot(Wiring& w, const std::string& spec, bool& ok) {
     } else if ((kind == "anode" || kind == "an") && w.sevenseg.present) {
         int idx = std::atoi(a.c_str());
         if (idx >= 0 && idx < static_cast<int>(w.sevenseg.anodes.size())) return &w.sevenseg.anodes[idx];
+    } else if (kind == "ps2" && w.ps2.present) {
+        if (lower(a) == "clk") return &w.ps2.clk;
+        if (lower(a) == "data") return &w.ps2.data;
     } else if (kind == "uart" && w.uart.present) {
         if (lower(a) == "tx") return &w.uart.tx;
         if (lower(a) == "rx") return &w.uart.rx;
@@ -166,8 +177,9 @@ ResolveResult resolve_wiring(const Board& board, const Xdc& xdc, const std::map<
         const std::string& pin = xdc.pins.at(bind);
         auto it = slots.find(upper(pin));
         if (it == slots.end()) {
-            r.warnings.push_back(bind.str() + " is on pin " + pin + ", which the " + board.name +
-                                 " preset does not model; left unconnected");
+            r.wiring.extra.push_back({bind.str(), pin, {bind}});
+            r.notes.push_back(bind.str() + " is on pin " + pin + ", which has no " + board.name +
+                              " peripheral; shown under \"Other pins\"");
             continue;
         }
         it->second(r.wiring)->push_back(bind);

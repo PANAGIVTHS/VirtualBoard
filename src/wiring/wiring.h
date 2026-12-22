@@ -65,6 +65,18 @@ struct UartWire {
     int baud = 115200;
 };
 
+struct Ps2Wire {
+    bool present = false;
+    Binds clk, data;  // driven by the keyboard (inputs of the design)
+};
+
+// A constrained pin the board preset has no peripheral for (Pmod, RGB LED, audio, ...).
+// The UI shows a toggle for design inputs and an indicator for design outputs.
+struct ExtraWire {
+    std::string name, pin;
+    Binds binds;
+};
+
 struct Wiring {
     std::string board;
     std::vector<ClockWire> clocks;
@@ -74,6 +86,8 @@ struct Wiring {
     std::vector<LedWire> leds;
     SevenSegWire sevenseg;
     UartWire uart;
+    Ps2Wire ps2;
+    std::vector<ExtraWire> extra;
 
     std::string to_toml() const;
     static std::optional<Wiring> from_toml(const std::string& text, std::string* err);

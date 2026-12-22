@@ -41,6 +41,11 @@ struct Board {
         int baud = 115200;
     };
 
+    struct Ps2 {
+        bool present = false;
+        std::string clk, data;
+    };
+
     std::string name, title, part;
     fs::path file;
     std::vector<Clock> clocks;
@@ -50,6 +55,7 @@ struct Board {
     std::vector<Led> leds;
     SevenSeg sevenseg;
     Uart uart;
+    Ps2 ps2;
 
     static std::optional<Board> load(const fs::path& file, std::string* err);
     static std::optional<Board> parse(const std::string& text, std::string* err);

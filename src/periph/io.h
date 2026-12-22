@@ -145,6 +145,25 @@ private:
     uint64_t total_rx_ = 0;
 };
 
+// PS/2 keyboard (device side): sends scan-code bytes to the design on PS/2 clock/data, with
+// the standard 11-bit frames (start, 8 data LSB first, odd parity, stop) at ~12.5 kHz.
+class Ps2Keyboard {
+public:
+    Ps2Keyboard(PinRef clk, PinRef data, UartChannel* ch) : clk_(clk), data_(data), ch_(ch) {}
+    void start(uint64_t t);
+    void tick(uint64_t t, Scheduler& sched);
+
+private:
+    PinRef clk_, data_;
+    UartChannel* ch_;
+    uint64_t busy_until_ = 0;
+};
+
+// Set-2 scan codes for a key name ("a", "1", "space", "enter", "up", ...). Returns the make
+// code bytes (with E0 prefix for extended keys) or an empty vector.
+std::vector<uint8_t> ps2_make_code(const std::string& key);
+std::vector<uint8_t> ps2_break_code(const std::string& key);
+
 class Uart {
 public:
     Uart(PinRef tx, PinRef rx, int baud, UartChannel* ch) : tx_(tx), rx_(rx), baud_(baud), ch_(ch) {}

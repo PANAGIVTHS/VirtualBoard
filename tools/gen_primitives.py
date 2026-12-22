@@ -102,7 +102,7 @@ def clock_manager(name, mmcm, adv):
         if mmcm:
             s += "  assign PSDONE = 1'b0;\n  assign CLKINSTOPPED = 1'b0;\n  assign CLKFBSTOPPED = 1'b0;\n"
     s += "endmodule\n"
-    (OUT / f"{name}.v").write_text(s)
+    (OUT / f"{name}.sv").write_text(s)
 
 
 def ramb18e1():
@@ -295,7 +295,7 @@ def ramb18e1():
   assign DOPBDOP = out_b[17:16];
 endmodule
 """
-    (OUT / "RAMB18E1.v").write_text(s)
+    (OUT / "RAMB18E1.sv").write_text(s)
 
 
 if __name__ == "__main__":
@@ -304,4 +304,4 @@ if __name__ == "__main__":
     clock_manager("PLLE2_BASE", mmcm=False, adv=False)
     clock_manager("PLLE2_ADV", mmcm=False, adv=True)
     ramb18e1()
-    print("wrote", ", ".join(sorted(p.name for p in OUT.glob("*.v"))))
+    print("wrote", ", ".join(sorted(p.name for p in OUT.glob("*.sv"))))

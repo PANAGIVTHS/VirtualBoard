@@ -33,6 +33,7 @@ void usage() {
         "  --set NAME=V       initial switch position / held button (e.g. --set SW0=1)\n"
         "  --at MS:NAME=V     (headless) change an input at a simulated time, e.g. --at 2:BTNC=0\n"
         "  --uart-send TEXT   type TEXT into the UART (\\n, \\r escapes)\n"
+        "  --ps2-type KEYS    type on the PS/2 keyboard, e.g. 'w{up}{enter}'\n"
         "  --time-ms T        (headless) simulated time limit\n"
         "  --threads N        Verilator model threads (default 1)\n"
         "  --rebuild          ignore the build cache\n"
@@ -42,7 +43,7 @@ void usage() {
 
 struct Args {
     std::string cmd, dir, board, top, trace, dump, frames, time_ms;
-    std::vector<std::string> sets, ats, uart_send;
+    std::vector<std::string> sets, ats, uart_send, ps2_type;
     bool headless = false, fast = false, realtime = false, rebuild = false, verbose = false;
     int threads = 1;
 };
@@ -69,6 +70,7 @@ bool parse_args(int argc, char** argv, Args& a) {
         else if (s == "--set") a.sets.push_back(val());
         else if (s == "--at") a.ats.push_back(val());
         else if (s == "--uart-send") a.uart_send.push_back(val());
+        else if (s == "--ps2-type") a.ps2_type.push_back(val());
         else if (s == "--fast") a.fast = true;
         else if (s == "--realtime") a.realtime = true;
         else if (s == "--rebuild") a.rebuild = true;
@@ -172,12 +174,21 @@ std::optional<Prepared> prepare(const Paths& paths, const Args& a, bool print) {
     if (!board) return std::nullopt;
     Prepared p{*proj, *board, resolve_wiring(*board, proj->xdc, proj->cfg.wire), {}, {}};
     if (!proj->cfg.vga_mode.empty()) p.wiring.wiring.vga.mode = proj->cfg.vga_mode;
-    for (auto& m : proj->db.undefined_from(proj->top)) {
-        if (fs::exists(paths.primitives_dir / (m + ".v"))) p.standins.insert(m);
+    {
+        std::set<std::string> standins;
+        for (auto& m : proj->db.undefined_from(proj->top))
+            if (fs::exists(paths.primitives_dir / (m + ".sv")) || fs::exists(paths.primitives_dir / (m + ".v")))
+                standins.insert(m);
+        resolve_missing_modules(p.proj, standins);
+    }
+    for (auto& m : p.proj.db.undefined_from(p.proj.top)) {
+        if (fs::exists(paths.primitives_dir / (m + ".sv")) || fs::exists(paths.primitives_dir / (m + ".v")))
+            p.standins.insert(m);
         else p.missing.insert(m);
     }
     if (print) {
         info("project %s", proj->root.string().c_str());
+        for (auto& n : p.proj.notes) info("note: %s", n.c_str());
         info("board   %s (%s)", board->name.c_str(), how.c_str());
         info("top     %s (%s)", proj->top.c_str(), proj->top_reason.c_str());
     }
@@ -189,6 +200,8 @@ void print_warnings(const Prepared& p) {
     for (auto& w : p.proj.xdc.warnings) warn("%s", w.c_str());
     for (auto& n : p.proj.xdc.reassignment_notes()) info("note: %s", n.c_str());
     for (auto& w : p.wiring.warnings) warn("%s", w.c_str());
+    for (auto& n : p.wiring.notes)
+        if (n.find("Other pins") != std::string::npos) info("note: %s", n.c_str());
     for (auto& m : p.missing)
         warn("module %s is not in the sources and has no vboard stand-in; Verilator will fail", m.c_str());
 }
@@ -289,6 +302,7 @@ int cmd_run(const Paths& paths, const Args& a) {
     for (auto& s : a.sets) argv_s.insert(argv_s.end(), {"--set", s});
     for (auto& s : a.ats) argv_s.insert(argv_s.end(), {"--at", s});
     for (auto& s : a.uart_send) argv_s.insert(argv_s.end(), {"--uart-send", s});
+    for (auto& s : a.ps2_type) argv_s.insert(argv_s.end(), {"--ps2-type", s});
     if (!a.headless) argv_s.insert(argv_s.end(), {"--state", (res->work_dir / "switches.txt").string()});
 
     // $readmemh paths are usually relative to the project directory.

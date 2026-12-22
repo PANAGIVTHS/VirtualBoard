@@ -25,7 +25,8 @@ See [spec.md](spec.md) for the full design and roadmap.
 | Picosecond clock scheduler, MMCM / PLL stand-ins (ideal clocks, LOCKED) | done |
 | RAMB18E1 (all TDP widths, SDP 36, output registers, write modes), BUFG/BUFGCE/BUFGMUX/BUFR/IBUF/OBUF/... | done |
 | VGA monitor (sync lock, polarity and mode detection, NO SIGNAL / OUT OF RANGE) | done |
-| Switches, buttons, LEDs (PWM brightness), 7-segment (multiplexing), UART terminal | done |
+| Switches, buttons, LEDs (PWM brightness), 7-segment (multiplexing), UART terminal, PS/2 keyboard | done |
+| Pins without a board peripheral (Pmod, RGB LED, ...) shown as generic toggles / indicators ("Other pins") | done |
 | Run / pause / step clock / step frame / restart, real-time vs fast, FST tracing | done |
 | Headless mode: frames to PNG, scripted inputs, UART input, exit codes | done |
 | Presets: ZedBoard, Nexys A7-100T, Basys 3 | done |
@@ -72,6 +73,12 @@ vboard run   <project> --headless --frames 10 --dump-frames out/
 - Top module: `--top`, else `top` in `vboard.toml`, else the only module nobody instantiates (ties
   are broken by how well the ports match the XDC).
 - Board: `--board`, else `board` in `vboard.toml`, else guessed from the XDC's pins.
+- Constraints: every `*.xdc` in the project; if none is committed, Vivado's own copy under
+  `*.runs/` is used. `.v` files are parsed as Verilog-2005 and `.sv` as SystemVerilog, like Vivado.
+- Modules the design needs but the project folder lacks are looked up in neighbouring folders
+  (Vivado projects often reference sources from elsewhere), with a note saying where each came from.
+- Pins the preset has no peripheral for appear under "Other pins": a toggle for each design input
+  and an indicator for each design output.
 - Unwired inputs read 0; unwired outputs are ignored. A port constrained to several pins uses the
   last one, as in Vivado.
 
@@ -85,6 +92,7 @@ Headless extras (for CI and scripted checks):
 --set SW0=1               initial switch position / held button
 --at 2.5:BTNC=0           change an input at 2.5 ms of simulated time
 --uart-send 'hello\n'     type into the UART
+--ps2-type 'w{up}{enter}' type on the PS/2 keyboard
 --time-ms 20              simulated time limit
 ```
 
@@ -134,8 +142,13 @@ board means writing one of these files. Set `VBOARD_BOARDS=<dir>` to use your ow
 5. The UI runs on its own thread, so a slow design never freezes the window.
 
 Performance is set by Verilator: about 60 ns per `eval()` for small designs on one thread. A design
-clocked from a 100 MHz board clock therefore runs at roughly 5 MHz of board clock, which is a
-few VGA frames per second. Interactive, but not real time.
+clocked from a 100 MHz board clock runs at roughly 5–15 MHz of board clock: a few VGA frames
+per second. Interactive, but not real time. Most designs only use rising edges, yet Verilator
+needs an `eval()` on every falling edge as well. vboard checks at start-up, per clock, that a
+falling edge changes nothing but Verilator's bookkeeping, then replays that change instead of
+calling `eval()`. It re-checks every 1024th edge and falls back to full evals if anything differs
+(`VBOARD_NO_EDGE_SKIP=1` turns this off). Designs with heavy per-cycle logic (e.g. big nested
+loops in a clocked block) are much slower.
 
 ## Tests
 

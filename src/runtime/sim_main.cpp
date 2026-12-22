@@ -23,6 +23,7 @@ static void usage() {
                  "  --set NAME=V          set a switch (SW0=1) or hold a button (BTNC=1) at start\n"
                  "  --at MS:NAME=V        (headless) change a switch/button at a simulated time in ms\n"
                  "  --uart-send TEXT      send TEXT to the design's UART RX (\\n and \\r escapes)\n"
+                 "  --ps2-type KEYS       type on the PS/2 keyboard, e.g. 'abc{up}{enter}'\n"
                  "  --fast | --realtime   run as fast as possible / throttle to wall clock\n"
                  "  --trace FILE          FST waveform (needs a build with tracing)\n"
                  "  --state FILE          remember switch positions in FILE\n"
@@ -31,17 +32,25 @@ static void usage() {
                  "This binary is normally started by `vboard run`.\n");
 }
 
-// Find a switch or button by name (case-insensitive; also SWn / BTNn).
-static bool find_input(const Wiring& w, const std::string& name, bool& is_button, int& index) {
+// Find a switch, button or "other pin" by name (case-insensitive; also SWn / BTNn / port[bit]).
+// kind: 0 switch, 1 button, 2 other pin.
+static bool find_input(const Wiring& w, const std::string& name, int& kind, int& index) {
     for (size_t i = 0; i < w.switches.size() && i < 64; ++i)
         if (iequals(w.switches[i].name, name) || iequals("sw" + std::to_string(i), name)) {
-            is_button = false;
+            kind = 0;
             index = static_cast<int>(i);
             return true;
         }
     for (size_t i = 0; i < w.buttons.size() && i < 64; ++i)
         if (iequals(w.buttons[i].name, name) || iequals("btn" + std::to_string(i), name)) {
-            is_button = true;
+            kind = 1;
+            index = static_cast<int>(i);
+            return true;
+        }
+    for (size_t i = 0; i < w.extra.size() && i < 64; ++i)
+        if (iequals(w.extra[i].name, name) || (!w.extra[i].binds.empty() && w.extra[i].binds[0].bit == 0 &&
+                                               iequals(w.extra[i].binds[0].port, name))) {
+            kind = 2;
             index = static_cast<int>(i);
             return true;
         }
@@ -49,30 +58,58 @@ static bool find_input(const Wiring& w, const std::string& name, bool& is_button
 }
 
 // "NAME=V" (V defaults to 1)
-static bool parse_set(const Wiring& w, const std::string& kv, bool& is_button, int& index, bool& value) {
+static bool parse_set(const Wiring& w, const std::string& kv, int& kind, int& index, bool& value) {
     auto eq = kv.find('=');
     std::string name = trim(eq == std::string::npos ? kv : kv.substr(0, eq));
     std::string v = eq == std::string::npos ? "1" : lower(trim(kv.substr(eq + 1)));
     value = !(v == "0" || v == "off" || v == "false");
-    return find_input(w, name, is_button, index);
+    return find_input(w, name, kind, index);
 }
 
-// Apply NAME=V to the switch/button bit masks.
-static bool apply_set(const Wiring& w, const std::string& kv, uint64_t& sw, uint64_t& bt) {
-    bool is_button, value;
-    int i;
-    if (!parse_set(w, kv, is_button, i, value)) return false;
-    uint64_t& word = is_button ? bt : sw;
+// Apply NAME=V to the bit masks.
+static bool apply_set(const Wiring& w, const std::string& kv, uint64_t& sw, uint64_t& bt, uint64_t& ex) {
+    int kind, i;
+    bool value;
+    if (!parse_set(w, kv, kind, i, value)) return false;
+    uint64_t& word = kind == 1 ? bt : kind == 2 ? ex : sw;
     word = value ? (word | (1ull << i)) : (word & ~(1ull << i));
     return true;
 }
 
+// Turn "abc{up}{enter}" into PS/2 make/break bytes.
+static std::string ps2_bytes(const std::string& text) {
+    std::string out;
+    for (size_t i = 0; i < text.size(); ++i) {
+        std::string key;
+        if (text[i] == '{') {
+            auto e = text.find('}', i);
+            if (e == std::string::npos) break;
+            key = text.substr(i + 1, e - i - 1);
+            i = e;
+        } else if (text[i] == '\\n') {
+            key = "enter";
+        } else if (text[i] == ' ') {
+            key = "space";
+        } else {
+            key = std::string(1, text[i]);
+        }
+        auto mk = ps2_make_code(key), br = ps2_break_code(key);
+        if (mk.empty()) {
+            warn("--ps2-type: no scan code for '%s'", key.c_str());
+            continue;
+        }
+        for (auto b : mk) out += static_cast<char>(b);
+        for (auto b : br) out += static_cast<char>(b);
+    }
+    return out;
+}
+
 static uint64_t load_switch_state(const std::string& path, const Wiring& w) {
-    uint64_t sw = 0, bt = 0;
+    uint64_t sw = 0, bt = 0, ex = 0;
     if (path.empty()) return 0;
     if (auto t = read_file(path))
         for (auto& line : split(*t, '\n'))
-            if (!trim(line).empty()) apply_set(w, trim(line), sw, bt);
+            if (!trim(line).empty()) apply_set(w, trim(line), sw, bt, ex);
     return sw;
 }
 
@@ -87,7 +124,7 @@ static void save_switch_state(const std::string& path, const Wiring& w, uint64_t
 int sim_main(int argc, char** argv, ModelFactory make_model) {
     std::string wiring_path, dump_dir, state_path, title = "vboard", screenshot;
     int ui_frames = 0;
-    std::vector<std::string> sets, ats, uart_send;
+    std::vector<std::string> sets, ats, uart_send, ps2_type;
     bool headless = false, verbose = false;
     long frames = 0;
     double time_ms = -1;
@@ -109,6 +146,7 @@ int sim_main(int argc, char** argv, ModelFactory make_model) {
         else if (a == "--set") sets.push_back(next());
         else if (a == "--at") ats.push_back(next());
         else if (a == "--uart-send") uart_send.push_back(next());
+        else if (a == "--ps2-type") ps2_type.push_back(next());
         else if (a == "--fast") opt.realtime = false;
         else if (a == "--realtime") opt.realtime = true;
         else if (a == "--trace") opt.trace_path = next();
@@ -141,24 +179,26 @@ int sim_main(int argc, char** argv, ModelFactory make_model) {
         return 1;
     }
 
-    uint64_t sw = headless ? 0 : load_switch_state(state_path, *wiring), bt = 0;
+    uint64_t sw = headless ? 0 : load_switch_state(state_path, *wiring), bt = 0, ex = 0;
     for (auto& s : sets)
-        if (!apply_set(*wiring, s, sw, bt)) warn("--set %s: no switch or button with that name", s.c_str());
+        if (!apply_set(*wiring, s, sw, bt, ex)) warn("--set %s: no switch, button or pin with that name", s.c_str());
 
     Sim sim(make_model, *wiring, opt);
     sim.shared().switches = sw;
     sim.shared().buttons = bt;
+    sim.shared().extra_in = ex;
+    for (auto& k : ps2_type) sim.shared().ps2.push_rx_text(ps2_bytes(k));
     sim.shared().input_seq++;
     for (auto& a : ats) {
         auto colon = a.find(':');
-        bool is_button, value;
-        int idx;
-        if (colon == std::string::npos || !parse_set(*wiring, a.substr(colon + 1), is_button, idx, value)) {
+        bool value;
+        int kind, idx;
+        if (colon == std::string::npos || !parse_set(*wiring, a.substr(colon + 1), kind, idx, value)) {
             warn("--at %s: expected MS:NAME=V with a known switch or button", a.c_str());
             continue;
         }
         double ms = std::atof(a.substr(0, colon).c_str());
-        sim.schedule_input(static_cast<uint64_t>(ms * 1e9), is_button, idx, value);
+        sim.schedule_input(static_cast<uint64_t>(ms * 1e9), kind, idx, value);
     }
     for (auto& u : uart_send) {
         std::string t;
@@ -243,16 +283,29 @@ int sim_main(int argc, char** argv, ModelFactory make_model) {
             uint8_t m = 0;
             for (int k = 0; k < 7; ++k)
                 if (sh.seg.get(d * 8 + static_cast<size_t>(k)) > 0.5f) m |= static_cast<uint8_t>(1 << k);
-            char c = '?';
+            std::string c;
             for (auto& f : font)
                 if (f.segs == m) {
-                    c = f.c;
+                    c = std::string(1, f.c);
                     break;
                 }
+            if (c.empty()) {  // not a hex digit: list the lit segments, e.g. {abfg}
+                c = "{";
+                for (int k = 0; k < 7; ++k)
+                    if (m & (1 << k)) c += static_cast<char>('a' + k);
+                c += "}";
+            }
             s += c;
             if (sh.seg.get(d * 8 + 7) > 0.5f) s += '.';
         }
         std::printf("7seg: [%s]\n", s.c_str());
+    }
+    if (auto* ex = sim.extra_outputs()) {
+        auto lv = ex->levels();
+        std::string s;
+        for (size_t i = 0; i < lv.size() && i < sim.wiring().extra.size(); ++i)
+            if (sh.extra_dir[i] == 2) s += " " + sim.wiring().extra[i].name + "=" + (lv[i] ? "1" : "0");
+        if (!s.empty()) std::printf("other pins:%s\n", s.c_str());
     }
     std::string uart = sh.uart.take_from_fpga();
     if (!uart.empty()) {
@@ -260,8 +313,9 @@ int sim_main(int argc, char** argv, ModelFactory make_model) {
         for (char c : uart) esc += c == '\n' ? std::string("\\n") : c == '\r' ? std::string("\\r") : std::string(1, c);
         std::printf("uart: %s\n", esc.c_str());
     }
-    std::printf("simulated %.3f ms in %.2f s (%.3gx real time, %llu evals)\n", sim.now() / 1e9, wall,
-                sim.now() * 1e-12 / (wall > 0 ? wall : 1), static_cast<unsigned long long>(sh.evals.load()));
+    std::printf("simulated %.3f ms in %.2f s (%.3gx real time, %llu evals, %llu edges skipped)\n", sim.now() / 1e9,
+                wall, sim.now() * 1e-12 / (wall > 0 ? wall : 1), static_cast<unsigned long long>(sh.evals.load()),
+                static_cast<unsigned long long>(sh.skipped.load()));
     if (sh.finished) std::printf("$finish reached\n");
     if (frames > 0 && got < static_cast<uint64_t>(frames)) {
         Frame f;

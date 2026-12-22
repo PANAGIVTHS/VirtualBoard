@@ -50,7 +50,9 @@ struct ModelPort {
     int width = 1;
 };
 std::vector<ModelPort> parse_model_header(const std::string& header_text);
-std::string generate_glue(const std::vector<ModelPort>& ports, bool uses_dpi);
+std::string generate_glue(const std::vector<ModelPort>& ports, bool uses_dpi, const std::vector<std::string>& negedges);
+// Signals with falling-edge logic, from the trigger list in Verilator's generated sources.
+std::vector<std::string> negedge_signals(const std::string& all_sources);
 
 // Run a command, capturing combined output into `log`; returns the exit status.
 int run_command(const std::string& cmd, std::string* log);

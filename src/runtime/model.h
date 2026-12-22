@@ -27,6 +27,13 @@ public:
     virtual const std::vector<PortInfo>& ports() const = 0;
     virtual bool got_finish() const = 0;
     virtual bool trace_supported() const { return false; }
+    // Raw model state (the Verilated root object), used to verify and replay no-op clock edges.
+    virtual uint8_t* state_ptr() { return nullptr; }
+    virtual size_t state_size() const { return 0; }
+    virtual bool edge_skip_allowed() const { return false; }
+    // Newline-separated signals that have negedge logic (top-level port names or hierarchical
+    // paths); clocks driving them always get a real eval() on falling edges.
+    virtual const char* negedge_signals() const { return ""; }
     virtual bool trace_open(const char* path) {
         (void)path;
         return false;

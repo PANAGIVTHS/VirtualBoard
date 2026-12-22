@@ -12,6 +12,7 @@
 #include "imgui.h"
 #include "imgui_impl_sdl2.h"
 #include "imgui_impl_sdlrenderer2.h"
+#include "periph/io.h"
 #include "ui/png.h"
 
 namespace vb {
@@ -143,6 +144,7 @@ int run_ui(Sim& sim, const UiOptions& opt) {
     std::string uart_text;
     char uart_input[256] = {0};
     bool uart_newline = true;
+    bool ps2_capture = sh.ps2_wired;  // keyboard -> PS/2 by default when a PS/2 port is wired
     std::vector<std::string> report = sim.port_report();
     int ui_frames = 0;
     bool running = true;
@@ -159,12 +161,21 @@ int run_ui(Sim& sim, const UiOptions& opt) {
             if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) && !text_focus) {
                 SDL_Keycode k = ev.key.keysym.sym;
                 bool down = ev.type == SDL_KEYDOWN;
+                bool control_key = k == SDLK_F5 || k == SDLK_F6 || k == SDLK_F7 || k == SDLK_F8;
                 if (down && !ev.key.repeat) {
                     if (k == SDLK_F5) sh.paused = !sh.paused.load();
                     if (k == SDLK_F6) sh.step_clocks++;
                     if (k == SDLK_F7) sh.step_frames++;
                     if (k == SDLK_F8) sh.restart = true;
-                    if (k == SDLK_ESCAPE) running = false;
+                }
+                if (ps2_capture && sh.ps2_wired && !control_key) {
+                    // Keyboard goes to the design as PS/2 scan codes (typematic repeat included).
+                    std::string name = lower(SDL_GetKeyName(k));
+                    auto bytes = down ? ps2_make_code(name) : ps2_break_code(name);
+                    std::string out;
+                    for (auto b : bytes) out += static_cast<char>(b);
+                    if (!out.empty()) sh.ps2.push_rx_text(out);
+                    continue;
                 }
                 for (auto& kb : keys) {
                     if (kb.key != k) continue;
@@ -225,6 +236,7 @@ int run_ui(Sim& sim, const UiOptions& opt) {
         io_h += (w.sevenseg.present && !w.sevenseg.anodes.empty()) ? 80 : 0;
         io_h += w.switches.empty() ? 0 : 74;
         io_h += w.buttons.empty() ? 0 : 66;
+        io_h += w.extra.empty() ? 0 : 66;
         ImVec2 avail = ImGui::GetContentRegionAvail();
 
         // ---------------------------------------------------------------- left: monitor + board I/O
@@ -355,6 +367,46 @@ int run_ui(Sim& sim, const UiOptions& opt) {
                 ImGui::SetCursorScreenPos({o.x, o.y + 66});
                 ImGui::Dummy(ImVec2(1, 0));
             }
+            // Other pins: constrained pins without a board peripheral (Pmod, RGB LED, ...)
+            if (!w.extra.empty()) {
+                ImVec2 o = ImGui::GetCursorScreenPos();
+                dl->AddText({o.x + 10, o.y}, IM_COL32(150, 150, 150, 255), "Other pins");
+                uint64_t ex = sh.extra_in.load();
+                float x = o.x + 10;
+                for (size_t i = 0; i < w.extra.size() && i < 64; ++i) {
+                    const auto& e = w.extra[i];
+                    int dir = i < sh.extra_dir.size() ? sh.extra_dir[i] : 0;
+                    ImVec2 ts = ImGui::CalcTextSize(e.name.c_str());
+                    float cw = std::max(ts.x, 18.f) + 12;
+                    if (x + cw > o.x + la.x) break;
+                    float cx = x + cw / 2, y = o.y + 18;
+                    if (dir == 1) {  // design input: toggle
+                        bool on = (ex >> i) & 1;
+                        ImGui::SetCursorScreenPos({cx - 9, y});
+                        ImGui::PushID(2000 + static_cast<int>(i));
+                        if (ImGui::InvisibleButton("x", {18, 24})) {
+                            sh.extra_in.fetch_xor(1ull << i);
+                            bump_inputs();
+                        }
+                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s on pin %s (design input, click to toggle)", e.name.c_str(), e.pin.c_str());
+                        ImGui::PopID();
+                        dl->AddRectFilled({cx - 9, y}, {cx + 9, y + 24}, IM_COL32(50, 50, 55, 255), 3);
+                        float ky = on ? y + 2 : y + 12;
+                        dl->AddRectFilled({cx - 6, ky}, {cx + 6, ky + 10}, on ? IM_COL32(235, 235, 235, 255) : IM_COL32(150, 150, 150, 255), 2);
+                    } else {  // design output (or unconnected): indicator
+                        dl->AddCircleFilled({cx, y + 12}, 7.f, dir == 2 ? led_color(sh.extra_out.get(i)) : IM_COL32(40, 40, 40, 255));
+                        ImGui::SetCursorScreenPos({cx - 8, y + 4});
+                        ImGui::PushID(3000 + static_cast<int>(i));
+                        ImGui::InvisibleButton("o", {16, 16});
+                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s on pin %s (%s)", e.name.c_str(), e.pin.c_str(), dir == 2 ? "design output" : "not connected");
+                        ImGui::PopID();
+                    }
+                    dl->AddText({cx - ts.x / 2, y + 28}, IM_COL32(150, 150, 150, 255), e.name.c_str());
+                    x += cw;
+                }
+                ImGui::SetCursorScreenPos({o.x, o.y + 66});
+                ImGui::Dummy(ImVec2(1, 0));
+            }
         }
         ImGui::EndChild();
         ImGui::SameLine();
@@ -372,6 +424,12 @@ int run_ui(Sim& sim, const UiOptions& opt) {
             if (ImGui::Button("Step clock (F6)", {150, 0})) sh.step_clocks++;
             ImGui::SameLine();
             if (ImGui::Button("Step frame (F7)", {-1, 0})) sh.step_frames++;
+            if (sh.ps2_wired) {
+                ImGui::Checkbox("Keyboard -> PS/2", &ps2_capture);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("On: your keyboard is the board's PS/2 keyboard (F5-F8 stay run controls).\n"
+                                      "Off: keys toggle switches and press buttons.");
+            }
             bool rt = sh.realtime.load();
             if (ImGui::Checkbox("Real time", &rt)) sh.realtime = rt;
             ImGui::SameLine();

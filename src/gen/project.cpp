@@ -48,6 +48,18 @@ std::optional<ProjectConfig> ProjectConfig::load(const fs::path& file, std::stri
     return c;
 }
 
+bool Project::add_source(const fs::path& f) {
+    std::error_code ec;
+    for (auto& s : sources)
+        if (fs::equivalent(s, f, ec)) return false;
+    size_t before = db.duplicates.size();
+    auto defined = db.scan_file(f);
+    if (defined.empty() || db.duplicates.size() - before == defined.size()) return false;
+    sources.push_back(f);
+    include_dirs.push_back(f.parent_path());
+    return true;
+}
+
 bool is_excluded_file(const fs::path& rel, const std::vector<std::string>& extra) {
     std::string name = rel.filename().string();
     std::string lname = lower(name);
@@ -155,6 +167,28 @@ std::optional<Project> discover_project(const fs::path& dir, const std::string& 
         xdc.clear();
         for (auto& x : p.cfg.xdc) xdc.push_back(p.root / x);
     }
+    if (xdc.empty()) {
+        // No constraints among the sources: Vivado keeps a copy of the constraints it used in
+        // <proj>.runs/<run>/.Xil/*_propImpl.xdc (and sometimes the original XDC lives outside the
+        // repository), so use that copy.
+        fs::recursive_directory_iterator it(p.root, fs::directory_options::skip_permission_denied, ec), end;
+        for (; it != end; it.increment(ec)) {
+            if (ec) break;
+            if (it->is_regular_file(ec) && lower(it->path().extension().string()) == ".xdc") {
+                auto t = read_file(it->path());
+                if (t && t->find("PACKAGE_PIN") != std::string::npos) xdc.push_back(it->path());
+            }
+        }
+        // Prefer implementation copies; several runs usually hold the same constraints.
+        std::vector<fs::path> impl;
+        for (auto& x : xdc)
+            if (x.string().find("impl") != std::string::npos) impl.push_back(x);
+        if (!impl.empty()) xdc = {impl.front()};
+        else if (!xdc.empty()) xdc = {xdc.front()};
+        if (!xdc.empty())
+            p.warnings.push_back("no constraints file among the sources; using Vivado's copy " +
+                                 fs::relative(xdc.front(), p.root, ec).string());
+    }
     std::sort(hdl.begin(), hdl.end());
     std::sort(xdc.begin(), xdc.end());
     hdl.erase(std::unique(hdl.begin(), hdl.end()), hdl.end());
@@ -227,6 +261,66 @@ std::optional<Project> discover_project(const fs::path& dir, const std::string& 
         return std::nullopt;
     }
     return p;
+}
+
+void resolve_missing_modules(Project& proj, const std::set<std::string>& skip) {
+    std::error_code ec;
+    // Search roots: the project's parent, grandparent (stopping at a repository root).
+    std::vector<fs::path> roots;
+    fs::path d = proj.root;
+    for (int up = 0; up < 2 && d.has_parent_path() && d.parent_path() != d; ++up) {
+        if (fs::exists(d / ".git", ec)) break;
+        d = d.parent_path();
+        roots.push_back(d);
+    }
+    if (roots.empty()) return;
+    // Index candidate files once (cheap text search for "module <name>").
+    std::vector<fs::path> files;
+    for (auto& r : roots) {
+        fs::recursive_directory_iterator it(r, fs::directory_options::skip_permission_denied, ec), end;
+        for (; it != end; it.increment(ec)) {
+            if (ec) break;
+            if (it->is_directory(ec)) {
+                std::string n = it->path().filename().string();
+                if (!n.empty() && n[0] == '.') it.disable_recursion_pending();
+                for (const char* suf : {".runs", ".sim", ".cache", ".hw", ".ip_user_files"})
+                    if (ends_with(lower(n), suf)) it.disable_recursion_pending();
+                continue;
+            }
+            auto ext = lower(it->path().extension().string());
+            if ((ext == ".v" || ext == ".sv") && !is_excluded_file(fs::relative(it->path(), r, ec), {}))
+                files.push_back(it->path());
+        }
+        if (files.size() > 5000) break;
+    }
+    std::sort(files.begin(), files.end());
+    files.erase(std::unique(files.begin(), files.end()), files.end());
+    for (int round = 0; round < 8; ++round) {
+        bool added = false;
+        for (auto& m : proj.db.undefined_from(proj.top)) {
+            if (skip.count(m)) continue;
+            // Prefer the closest folder (shortest relative path from the project).
+            fs::path best;
+            size_t best_len = SIZE_MAX;
+            for (auto& f : files) {
+                auto t = read_file(f);
+                if (!t || t->find(m) == std::string::npos) continue;
+                VerilogDB tmp;
+                tmp.scan_text(*t, f);
+                if (!tmp.modules.count(m)) continue;
+                size_t len = fs::relative(f, proj.root, ec).string().size();
+                if (len < best_len) {
+                    best_len = len;
+                    best = f;
+                }
+            }
+            if (!best.empty() && proj.add_source(best)) {
+                proj.notes.push_back("module " + m + " taken from " + fs::relative(best, proj.root, ec).string());
+                added = true;
+            }
+        }
+        if (!added) break;
+    }
 }
 
 }  // namespace vb

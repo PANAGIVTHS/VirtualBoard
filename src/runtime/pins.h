@@ -36,9 +36,15 @@ public:
     bool empty() const { return ports_.empty(); }
     bool changed() {
         bool ch = false;
+        uint8_t* snap = snap_.data();
         for (auto& w : ports_) {
-            if (std::memcmp(w.p, snap_.data() + w.off, w.n) != 0) {
-                std::memcpy(snap_.data() + w.off, w.p, w.n);
+            if (w.n == 1) {  // the common case: scalar or <= 8-bit ports
+                if (*w.p != snap[w.off]) {
+                    snap[w.off] = *w.p;
+                    ch = true;
+                }
+            } else if (std::memcmp(w.p, snap + w.off, w.n) != 0) {
+                std::memcpy(snap + w.off, w.p, w.n);
                 ch = true;
             }
         }

@@ -79,6 +79,11 @@ std::optional<Board> Board::parse(const std::string& text, std::string* err) {
         b.uart.rx = (*u)["rx"].value_or(std::string());
         b.uart.baud = static_cast<int>((*u)["baud"].value_or(int64_t{115200}));
     }
+    if (auto u = t["ps2"].as_table()) {
+        b.ps2.present = true;
+        b.ps2.clk = (*u)["clk"].value_or(std::string());
+        b.ps2.data = (*u)["data"].value_or(std::string());
+    }
     if (b.name.empty()) {
         if (err) *err = "missing 'name'";
         return std::nullopt;
@@ -118,6 +123,10 @@ std::vector<std::string> Board::all_pins() const {
     if (uart.present) {
         p.push_back(uart.tx);
         p.push_back(uart.rx);
+    }
+    if (ps2.present) {
+        p.push_back(ps2.clk);
+        p.push_back(ps2.data);
     }
     p.erase(std::remove(p.begin(), p.end(), std::string()), p.end());
     return p;

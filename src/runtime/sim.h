@@ -24,6 +24,11 @@ struct SimShared {
     LevelArray leds;
     LevelArray seg;  // digits * 8
     UartChannel uart;
+    UartChannel ps2;       // scan-code bytes for the PS/2 keyboard
+    LevelArray extra_out;  // "Other pins" driven by the design
+    std::atomic<uint64_t> extra_in{0};  // "Other pins" driven by the user (bit i = extra i)
+    std::vector<int> extra_dir;         // per extra pin: 0 unconnected, 1 design input, 2 design output
+    bool ps2_wired = false;
 
     // inputs (bit i = switch/button i)
     std::atomic<uint64_t> switches{0};
@@ -42,6 +47,7 @@ struct SimShared {
     // stats
     std::atomic<uint64_t> sim_ps{0};
     std::atomic<uint64_t> evals{0};
+    std::atomic<uint64_t> skipped{0};  // falling edges replayed without eval()
     std::atomic<double> clock_mhz{0};    // simulated frequency of the primary clock
     std::atomic<double> speed{0};        // simulated seconds per wall second
     std::atomic<uint64_t> vga_frames{0};
@@ -81,7 +87,8 @@ public:
     void apply_inputs();
 
     // Headless scripting: change a switch / button at a simulated time (applied in tick()).
-    void schedule_input(uint64_t t_ps, bool is_button, int index, bool value);
+    // kind: 0 switch, 1 button, 2 "other pin" input
+    void schedule_input(uint64_t t_ps, int kind, int index, bool value);
 
     SimShared& shared() { return shared_; }
     const Wiring& wiring() const { return wiring_; }
@@ -89,6 +96,7 @@ public:
     const std::vector<SimClock>& clocks() const { return sched_.clocks; }
     VgaMonitor* vga() { return vga_.get(); }
     Leds* leds() { return leds_.get(); }
+    Leds* extra_outputs() { return extra_out_.get(); }
     std::vector<std::string> port_report() const;
 
 private:
@@ -107,13 +115,16 @@ private:
     std::unique_ptr<Leds> leds_;
     std::unique_ptr<SevenSeg> seg_;
     std::unique_ptr<Uart> uart_;
+    std::unique_ptr<Ps2Keyboard> ps2_;
+    std::unique_ptr<Leds> extra_out_;
+    std::vector<PinRef> extra_in_pins_;
     std::vector<std::vector<PinRef>> sw_pins_, btn_pins_;
     std::vector<bool> btn_active_low_;
     std::vector<std::string> report_;
     uint32_t seen_input_seq_ = ~0u;
     struct TimedInput {
         uint64_t t;
-        bool is_button;
+        int kind;
         int index;
         bool value;
     };
@@ -126,6 +137,9 @@ private:
     std::chrono::steady_clock::time_point stats_wall_;
     uint64_t stats_ps_ = 0, stats_edges_ = 0;
     uint64_t evals_ = 0;
+    uint64_t skipped_ = 0;
+    bool edge_skip_ = false;
+    std::vector<uint8_t> before_;
 };
 
 template <class F>
