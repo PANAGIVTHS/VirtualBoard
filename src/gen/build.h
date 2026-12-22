@@ -50,7 +50,7 @@ struct ModelPort {
     int width = 1;
 };
 std::vector<ModelPort> parse_model_header(const std::string& header_text);
-std::string generate_glue(const std::vector<ModelPort>& ports);
+std::string generate_glue(const std::vector<ModelPort>& ports, bool uses_dpi);
 
 // Run a command, capturing combined output into `log`; returns the exit status.
 int run_command(const std::string& cmd, std::string* log);

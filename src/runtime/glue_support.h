@@ -6,7 +6,9 @@
 #include "verilated.h"
 
 // Only designs that use DPI (i.e. a clock-manager stand-in) link Verilator's DPI support.
-#if defined(VM_DPI) && VM_DPI
+// The generator defines VBOARD_DPI from whether Verilator produced a DPI header, which works on
+// every Verilator version (VM_DPI is not defined by all of them).
+#if VBOARD_DPI
 #include "svdpi.h"
 #include "verilated_syms.h"
 
@@ -41,4 +43,4 @@ extern "C" void vboard_clkgen_output(int index, double divide, double phase_deg,
     vb::clkgen_output(name ? name : "?", index, divide, phase_deg, duty);
 }
 
-#endif  // VM_DPI
+#endif  // VBOARD_DPI
