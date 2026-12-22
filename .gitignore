@@ -1,0 +1,6 @@
+/build/
+/build-*/
+*.fst
+*.vcd
+.vboard/
+__pycache__/

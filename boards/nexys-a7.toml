@@ -1,0 +1,134 @@
+# Digilent Nexys A7-100T (formerly Nexys 4 DDR). Pins from the Digilent Nexys-A7-100T master XDC.
+name = "nexys-a7"
+title = "Nexys A7-100T"
+part = "xc7a100tcsg324-1"
+
+[[clock]]
+name = "CLK100MHZ"
+pin = "E3"
+freq_mhz = 100
+
+[vga]   # 4 bits per channel, LSB first
+red   = ["A3", "B4", "C5", "A4"]
+green = ["C6", "A5", "B6", "A6"]
+blue  = ["B7", "C7", "D7", "D8"]
+hsync = "B11"
+vsync = "B12"
+
+[[switch]]
+pin = "J15"
+key = "1"
+[[switch]]
+pin = "L16"
+key = "2"
+[[switch]]
+pin = "M13"
+key = "3"
+[[switch]]
+pin = "R15"
+key = "4"
+[[switch]]
+pin = "R17"
+key = "5"
+[[switch]]
+pin = "T18"
+key = "6"
+[[switch]]
+pin = "U18"
+key = "7"
+[[switch]]
+pin = "R13"
+key = "8"
+[[switch]]
+pin = "T8"
+key = "9"
+[[switch]]
+pin = "U8"
+key = "0"
+[[switch]]
+pin = "R16"
+key = "q"
+[[switch]]
+pin = "T13"
+key = "w"
+[[switch]]
+pin = "H6"
+key = "e"
+[[switch]]
+pin = "U12"
+key = "r"
+[[switch]]
+pin = "U11"
+key = "t"
+[[switch]]
+pin = "V10"
+key = "y"
+
+[[button]]
+name = "BTNC"
+pin = "N17"
+key = "space"
+[[button]]
+name = "BTNU"
+pin = "M18"
+key = "up"
+[[button]]
+name = "BTNL"
+pin = "P17"
+key = "left"
+[[button]]
+name = "BTNR"
+pin = "M17"
+key = "right"
+[[button]]
+name = "BTND"
+pin = "P18"
+key = "down"
+[[button]]
+name = "CPU_RESETN"
+pin = "C12"
+key = "backspace"
+active_low = true
+
+[[led]]
+pin = "H17"
+[[led]]
+pin = "K15"
+[[led]]
+pin = "J13"
+[[led]]
+pin = "N14"
+[[led]]
+pin = "R18"
+[[led]]
+pin = "V17"
+[[led]]
+pin = "U17"
+[[led]]
+pin = "U16"
+[[led]]
+pin = "V16"
+[[led]]
+pin = "T15"
+[[led]]
+pin = "U14"
+[[led]]
+pin = "T16"
+[[led]]
+pin = "V15"
+[[led]]
+pin = "V14"
+[[led]]
+pin = "V12"
+[[led]]
+pin = "V11"
+
+[seven_seg]   # segments a, b, c, d, e, f, g, dp; anodes digit 0 (rightmost) first; all active low
+segments = ["T10", "R10", "K16", "K13", "P15", "T11", "L18", "H15"]
+anodes = ["J17", "J18", "T9", "J14", "P14", "T14", "K2", "U13"]
+active_low = true
+
+[uart]   # USB-UART bridge; tx = FPGA output to the PC, rx = FPGA input from the PC
+tx = "D4"
+rx = "C4"
+baud = 115200

@@ -1,0 +1,138 @@
+# vboard: a virtual FPGA board
+
+`vboard` runs your Verilog design on a simulated development board. Point it at a project and pick a
+board (or let it guess). A window then shows the board's VGA screen, switches, buttons, LEDs,
+7-segment display and UART terminal, all wired to your design's top-level ports and driven by your
+real RTL, cycle by cycle, through [Verilator](https://verilator.org).
+
+```
+vboard run path/to/project --board basys3
+```
+
+No glue code is needed. The wiring comes from the project's own `.xdc` (`PACKAGE_PIN`) plus a
+board preset that says what is on each pin. Xilinx primitives such as `MMCME2_BASE`, `RAMB18E1`
+and `BUFG` are replaced by simulation stand-ins, so the same sources you give Vivado run
+unmodified.
+
+See [spec.md](spec.md) for the full design and roadmap.
+
+## Status
+
+| Area | State |
+|---|---|
+| XDC + preset auto-wiring, `vboard.toml` overrides, `vboard check` | done |
+| Verilator build with cache, generated glue | done |
+| Picosecond clock scheduler, MMCM / PLL stand-ins (ideal clocks, LOCKED) | done |
+| RAMB18E1 (all TDP widths, SDP 36, output registers, write modes), BUFG/BUFGCE/BUFGMUX/BUFR/IBUF/OBUF/... | done |
+| VGA monitor (sync lock, polarity and mode detection, NO SIGNAL / OUT OF RANGE) | done |
+| Switches, buttons, LEDs (PWM brightness), 7-segment (multiplexing), UART terminal | done |
+| Run / pause / step clock / step frame / restart, real-time vs fast, FST tracing | done |
+| Headless mode: frames to PNG, scripted inputs, UART input, exit codes | done |
+| Presets: ZedBoard, Nexys A7-100T, Basys 3 | done |
+| Button contact bounce, RAMB36E1, XPM memories, clk_wiz `.xci`, DSP48E1 | not yet (M3/M4) |
+
+## Build
+
+Requirements: Verilator ≥ 5.0 on `PATH`, a C++17 compiler, CMake ≥ 3.16, SDL2 (with its CMake
+config, e.g. `libsdl2-dev` on Debian/Ubuntu or `brew install sdl2`). Dear ImGui, toml++ and
+stb_image_write are vendored in `third_party/`.
+
+```
+cmake -B build
+cmake --build build -j
+cmake --install build --prefix ~/.local     # optional; the build tree works as is
+```
+
+If SDL2 is somewhere unusual, pass `-DSDL2_DIR=<prefix>/lib/cmake/SDL2`.
+
+## Usage
+
+```
+vboard boards                                   # list presets
+vboard check <project> [--board B] [--top M]    # resolved wiring, stand-ins used, unknown modules
+vboard run   <project> [--board B] [--top M] [--fast | --realtime] [--trace out.fst]
+vboard run   <project> --headless --frames 10 --dump-frames out/
+```
+
+- Sources: every `*.v` / `*.sv` under the project. Testbenches (`*_tb*`, `tb_*`, `Testbench(es)/`),
+  Vivado output (`*.runs`, `*.sim`, `*_stub.v`, `*_sim_netlist.v`) and dot-directories are skipped.
+  Files that only redefine an already-seen module are skipped with a warning.
+- Top module: `--top`, else `top` in `vboard.toml`, else the only module nobody instantiates (ties
+  are broken by how well the ports match the XDC).
+- Board: `--board`, else `board` in `vboard.toml`, else guessed from the XDC's pins.
+- Unwired inputs read 0; unwired outputs are ignored. A port constrained to several pins uses the
+  last one, as in Vivado.
+
+Window keys: each switch and button has a key from the preset (hover over it to see it), F5
+run/pause, F6 step one clock, F7 step one frame, F8 restart, Esc quit. Switch positions are
+remembered per project.
+
+Headless extras (for CI and scripted checks):
+
+```
+--set SW0=1               initial switch position / held button
+--at 2.5:BTNC=0           change an input at 2.5 ms of simulated time
+--uart-send 'hello\n'     type into the UART
+--time-ms 20              simulated time limit
+```
+
+At the end the final LED state, the decoded 7-segment digits and the UART output are printed.
+The exit code is 2 when fewer frames than requested arrived.
+
+### Per-project overrides: `vboard.toml`
+
+```toml
+top = "VGAController"
+board = "zedboard"
+sources = ["Source"]          # default: the whole project directory
+exclude = ["old", "*_bak.v"]
+xdc = ["Source/constraints.xdc"]
+defines = ["SIMULATION"]
+verilator_args = ["-Wno-WIDTH"]
+
+[wire]                        # extra or replacement wiring (also works with no XDC)
+reset = "button:BTNC"
+"led[0]" = "led:0"
+enable = "switch:0"
+debug = "none"                # disconnect
+
+[vga]
+mode = "640x480@60"           # force the monitor mode instead of auto-detecting it
+```
+
+Wire targets: `clock[:i]`, `switch:i|name`, `button:i|name`, `led:i|name`, `vga:red|green|blue[:bit]`,
+`vga:hsync`, `vga:vsync`, `seg:a..g|dp`, `anode:i`, `uart:tx|rx`, `none`.
+
+### Board presets
+
+`boards/<name>.toml` lists the clock, VGA, switch, button, LED, 7-segment and UART pins. Adding a
+board means writing one of these files. Set `VBOARD_BOARDS=<dir>` to use your own directory.
+
+## How it works
+
+1. The resolver joins preset and XDC: port bit → package pin → peripheral.
+2. Verilator builds the design together with the stand-ins in `primitives/xilinx` (only the ones
+   the design uses) into a cached simulator under `~/.cache/vboard/` (or `$VBOARD_CACHE`).
+   A small generated C++ file exposes the model's ports to the runtime.
+3. The runtime (`libvboard_rt`) toggles every clock at its exact period on a picosecond time base.
+   Board clocks drive top-level ports. MMCM/PLL stand-ins register their outputs through DPI, and
+   the scheduler toggles them directly. Edges at the same instant share one `eval()`.
+4. Peripherals observe output changes in simulated time. The VGA monitor measures HSYNC/VSYNC
+   like a real monitor, so bad timing shows up as OUT OF RANGE or a shifted picture.
+5. The UI runs on its own thread, so a slow design never freezes the window.
+
+Performance is set by Verilator: about 60 ns per `eval()` for small designs on one thread. A design
+clocked from a 100 MHz board clock therefore runs at roughly 5 MHz of board clock, which is a
+few VGA frames per second. Interactive, but not real time.
+
+## Tests
+
+```
+ctest --test-dir build --output-on-failure
+VBOARD_REF_PROJECT=<dir> tests/golden.sh build/vboard .    # also run a reference project
+tests/golden.sh build/vboard . --update                    # re-record golden output
+```
+
+## License
+
+MIT. See [LICENSE](LICENSE). Vendored libraries keep their own licenses (see `third_party/README.md`).

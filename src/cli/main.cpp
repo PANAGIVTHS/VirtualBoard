@@ -1,0 +1,328 @@
+// vboard command line: run / check / boards.
+#include <unistd.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "common/util.h"
+#include "gen/build.h"
+#include "gen/project.h"
+#include "vboard_config.h"
+#include "wiring/board.h"
+#include "wiring/resolve.h"
+
+using namespace vb;
+
+namespace {
+
+void usage() {
+    std::printf(
+        "vboard %s - run an FPGA design on a virtual board\n\n"
+        "usage:\n"
+        "  vboard run <project-dir> [--board NAME] [--top MODULE] [--realtime | --fast] [--trace out.fst]\n"
+        "  vboard run <project-dir> --headless --frames N [--dump-frames DIR] [--time-ms T]\n"
+        "  vboard check <project-dir> [--board NAME] [--top MODULE]\n"
+        "  vboard boards\n\n"
+        "run options:\n"
+        "  --set NAME=V       initial switch position / held button (e.g. --set SW0=1)\n"
+        "  --at MS:NAME=V     (headless) change an input at a simulated time, e.g. --at 2:BTNC=0\n"
+        "  --uart-send TEXT   type TEXT into the UART (\\n, \\r escapes)\n"
+        "  --time-ms T        (headless) simulated time limit\n"
+        "  --threads N        Verilator model threads (default 1)\n"
+        "  --rebuild          ignore the build cache\n"
+        "  -v, --verbose      more output\n",
+        VBOARD_VERSION);
+}
+
+struct Args {
+    std::string cmd, dir, board, top, trace, dump, frames, time_ms;
+    std::vector<std::string> sets, ats, uart_send;
+    bool headless = false, fast = false, realtime = false, rebuild = false, verbose = false;
+    int threads = 1;
+};
+
+bool parse_args(int argc, char** argv, Args& a) {
+    if (argc < 2) return false;
+    a.cmd = argv[1];
+    for (int i = 2; i < argc; ++i) {
+        std::string s = argv[i];
+        auto val = [&]() -> std::string {
+            if (i + 1 >= argc) {
+                error("%s needs a value", s.c_str());
+                std::exit(1);
+            }
+            return argv[++i];
+        };
+        if (s == "--board" || s == "-b") a.board = val();
+        else if (s == "--top") a.top = val();
+        else if (s == "--trace") a.trace = val();
+        else if (s == "--headless") a.headless = true;
+        else if (s == "--frames") a.frames = val();
+        else if (s == "--time-ms") a.time_ms = val();
+        else if (s == "--dump-frames") a.dump = val();
+        else if (s == "--set") a.sets.push_back(val());
+        else if (s == "--at") a.ats.push_back(val());
+        else if (s == "--uart-send") a.uart_send.push_back(val());
+        else if (s == "--fast") a.fast = true;
+        else if (s == "--realtime") a.realtime = true;
+        else if (s == "--rebuild") a.rebuild = true;
+        else if (s == "--threads") a.threads = std::max(1, std::atoi(val().c_str()));
+        else if (s == "-v" || s == "--verbose") a.verbose = true;
+        else if (s == "-h" || s == "--help") return false;
+        else if (!s.empty() && s[0] == '-') {
+            error("unknown option %s", s.c_str());
+            return false;
+        } else if (a.dir.empty()) a.dir = s;
+        else {
+            error("unexpected argument %s", s.c_str());
+            return false;
+        }
+    }
+    return true;
+}
+
+int cmd_boards(const Paths& paths) {
+    auto files = list_board_files(paths.boards_dir);
+    if (files.empty()) {
+        error("no board presets in %s", paths.boards_dir.string().c_str());
+        return 1;
+    }
+    for (auto& f : files) {
+        std::string err;
+        auto b = Board::load(f, &err);
+        if (!b) {
+            warn("%s", err.c_str());
+            continue;
+        }
+        std::string per;
+        if (b->vga.present) per += strprintf(" VGA %zu/%zu/%zu", b->vga.red.size(), b->vga.green.size(), b->vga.blue.size());
+        if (!b->switches.empty()) per += strprintf(", %zu switches", b->switches.size());
+        if (!b->buttons.empty()) per += strprintf(", %zu buttons", b->buttons.size());
+        if (!b->leds.empty()) per += strprintf(", %zu LEDs", b->leds.size());
+        if (b->sevenseg.present) per += strprintf(", %zu-digit 7-seg", b->sevenseg.anodes.size());
+        if (b->uart.present) per += ", UART";
+        std::printf("%-12s %-28s %-18s%s\n", f.stem().string().c_str(), b->title.c_str(), b->part.c_str(), per.c_str());
+    }
+    return 0;
+}
+
+std::optional<Board> pick_board(const Paths& paths, const Project& proj, const std::string& requested, std::string* how) {
+    std::string name = !requested.empty() ? requested : proj.cfg.board;
+    std::string err;
+    if (!name.empty()) {
+        fs::path f = name;
+        if (f.extension() != ".toml" || !fs::exists(f)) f = paths.boards_dir / (name + ".toml");
+        auto b = Board::load(f, &err);
+        if (!b) {
+            std::string list;
+            for (auto& x : list_board_files(paths.boards_dir)) list += " " + x.stem().string();
+            error("unknown board '%s' (available:%s)", name.c_str(), list.c_str());
+            return std::nullopt;
+        }
+        *how = requested.empty() ? "vboard.toml" : "--board";
+        return b;
+    }
+    // Guess from the XDC pins
+    std::optional<Board> best;
+    int best_score = 0;
+    bool tie = false;
+    for (auto& f : list_board_files(paths.boards_dir)) {
+        auto b = Board::load(f, &err);
+        if (!b) continue;
+        int s = board_match_score(*b, proj.xdc);
+        if (s > best_score) {
+            best_score = s;
+            best = b;
+            tie = false;
+        } else if (s == best_score && s > 0) {
+            tie = true;
+        }
+    }
+    if (!best || tie) {
+        error("cannot tell which board this project is for; pass --board (see `vboard boards`)");
+        return std::nullopt;
+    }
+    *how = strprintf("guessed from the XDC (%d of %zu pins match)", best_score, proj.xdc.pins.size());
+    return best;
+}
+
+struct Prepared {
+    Project proj;
+    Board board;
+    ResolveResult wiring;
+    std::set<std::string> missing;  // modules with neither a source nor a stand-in
+    std::set<std::string> standins;
+};
+
+std::optional<Prepared> prepare(const Paths& paths, const Args& a, bool print) {
+    std::string err;
+    auto proj = discover_project(a.dir.empty() ? "." : a.dir, a.top, &err);
+    if (!proj) {
+        error("%s", err.c_str());
+        return std::nullopt;
+    }
+    std::string how;
+    auto board = pick_board(paths, *proj, a.board, &how);
+    if (!board) return std::nullopt;
+    Prepared p{*proj, *board, resolve_wiring(*board, proj->xdc, proj->cfg.wire), {}, {}};
+    if (!proj->cfg.vga_mode.empty()) p.wiring.wiring.vga.mode = proj->cfg.vga_mode;
+    for (auto& m : proj->db.undefined_from(proj->top)) {
+        if (fs::exists(paths.primitives_dir / (m + ".v"))) p.standins.insert(m);
+        else p.missing.insert(m);
+    }
+    if (print) {
+        info("project %s", proj->root.string().c_str());
+        info("board   %s (%s)", board->name.c_str(), how.c_str());
+        info("top     %s (%s)", proj->top.c_str(), proj->top_reason.c_str());
+    }
+    return p;
+}
+
+void print_warnings(const Prepared& p) {
+    for (auto& w : p.proj.warnings) warn("%s", w.c_str());
+    for (auto& w : p.proj.xdc.warnings) warn("%s", w.c_str());
+    for (auto& n : p.proj.xdc.reassignment_notes()) info("note: %s", n.c_str());
+    for (auto& w : p.wiring.warnings) warn("%s", w.c_str());
+    for (auto& m : p.missing)
+        warn("module %s is not in the sources and has no vboard stand-in; Verilator will fail", m.c_str());
+}
+
+int cmd_check(const Paths& paths, const Args& a) {
+    auto p = prepare(paths, a, true);
+    if (!p) return 1;
+    auto& proj = p->proj;
+    std::printf("\nSources (%zu):\n", proj.sources.size());
+    for (auto& s : proj.sources) std::printf("  %s\n", fs::relative(s, proj.root).string().c_str());
+    for (auto& s : proj.skipped)
+        std::printf("  (skipped, duplicate modules) %s\n", fs::relative(s, proj.root).string().c_str());
+    std::printf("XDC: ");
+    for (auto& x : proj.xdc_files) std::printf("%s  ", fs::relative(x, proj.root).string().c_str());
+    std::printf("%s\n", proj.xdc_files.empty() ? "(none)" : "");
+
+    if (!p->standins.empty()) {
+        std::printf("\nVendor primitives replaced by stand-ins:");
+        for (auto& m : p->standins) std::printf(" %s", m.c_str());
+        std::printf("\n");
+    }
+    if (!p->missing.empty()) {
+        std::printf("\nUNKNOWN modules (no source, no stand-in):");
+        for (auto& m : p->missing) std::printf(" %s", m.c_str());
+        std::printf("\n");
+    }
+
+    // Port table
+    std::map<std::string, std::vector<std::string>> by_port;
+    for (auto& [b, what] : p->wiring.wiring.all_binds())
+        by_port[b.port].push_back(b.str() + " -> " + what);
+    const auto& top = proj.db.modules.at(proj.top);
+    std::printf("\nTop-level ports of %s:\n", proj.top.c_str());
+    int unwired_inputs = 0;
+    for (auto& port : top.ports) {
+        std::string w = port.width < 0 ? "?" : std::to_string(port.width);
+        auto it = by_port.find(port.name);
+        if (it == by_port.end()) {
+            const char* note = port.dir == "input" ? "NOT WIRED (tied to 0)" : port.dir == "output" ? "not wired (ignored)" : "not wired";
+            if (port.dir == "input") ++unwired_inputs;
+            std::printf("  %-7s %-20s [%s]  %s\n", port.dir.c_str(), port.name.c_str(), w.c_str(), note);
+            continue;
+        }
+        for (size_t i = 0; i < it->second.size(); ++i)
+            std::printf("  %-7s %-20s [%s]  %s\n", i ? "" : port.dir.c_str(), i ? "" : port.name.c_str(),
+                        i ? "" : w.c_str(), it->second[i].c_str());
+    }
+    for (auto& [port, list] : by_port) {
+        bool found = false;
+        for (auto& tp : top.ports) found |= tp.name == port;
+        if (!found) warn("the wiring mentions port '%s', which %s does not have", port.c_str(), proj.top.c_str());
+    }
+    for (auto& n : p->wiring.notes) std::printf("  %s\n", n.c_str());
+    std::printf("\n");
+    print_warnings(*p);
+    if (unwired_inputs) info("%d input port(s) are not wired and will read 0", unwired_inputs);
+    return p->missing.empty() ? 0 : 1;
+}
+
+int cmd_run(const Paths& paths, const Args& a) {
+    auto p = prepare(paths, a, true);
+    if (!p) return 1;
+    print_warnings(*p);
+    if (!p->missing.empty()) {
+        std::string list;
+        for (auto& m : p->missing) list += " " + m;
+        error("unknown modules:%s (see `vboard check`)", list.c_str());
+        return 1;
+    }
+    BuildOptions bo;
+    bo.force = a.rebuild;
+    bo.trace = !a.trace.empty();
+    bo.threads = a.threads;
+    bo.verbose = a.verbose;
+    std::string err;
+    auto res = build_project(p->proj, paths, bo, &err);
+    if (!res) {
+        error("%s", err.c_str());
+        return 1;
+    }
+    info("%s", res->cached ? "using cached build" : "build done");
+    if (a.verbose)
+        for (auto& w : res->verilator_warnings) info("%s", w.c_str());
+
+    fs::path wiring = res->work_dir / "wiring.toml";
+    write_file(wiring, p->wiring.wiring.to_toml());
+
+    std::vector<std::string> argv_s = {res->sim_exe.string(), "--wiring", wiring.string(), "--title",
+                                       "vboard - " + p->proj.top + " on " + p->board.title};
+    if (a.headless) argv_s.push_back("--headless");
+    if (!a.frames.empty()) argv_s.insert(argv_s.end(), {"--frames", a.frames});
+    if (!a.time_ms.empty()) argv_s.insert(argv_s.end(), {"--time-ms", a.time_ms});
+    if (!a.dump.empty()) argv_s.insert(argv_s.end(), {"--dump-frames", a.dump});
+    if (!a.trace.empty()) argv_s.insert(argv_s.end(), {"--trace", fs::absolute(a.trace).string()});
+    if (a.fast) argv_s.push_back("--fast");
+    if (a.realtime) argv_s.push_back("--realtime");
+    if (a.verbose) argv_s.push_back("--verbose");
+    for (auto& s : a.sets) argv_s.insert(argv_s.end(), {"--set", s});
+    for (auto& s : a.ats) argv_s.insert(argv_s.end(), {"--at", s});
+    for (auto& s : a.uart_send) argv_s.insert(argv_s.end(), {"--uart-send", s});
+    if (!a.headless) argv_s.insert(argv_s.end(), {"--state", (res->work_dir / "switches.txt").string()});
+
+    // $readmemh paths are usually relative to the project directory.
+    if (chdir(p->proj.root.c_str()) != 0) warn("cannot chdir to %s", p->proj.root.c_str());
+    std::vector<char*> argv_c;
+    for (auto& s : argv_s) argv_c.push_back(s.data());
+    argv_c.push_back(nullptr);
+    std::fflush(stdout);
+    execv(argv_c[0], argv_c.data());
+    error("cannot start %s: %s", argv_c[0], std::strerror(errno));
+    return 1;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    Args a;
+    if (!parse_args(argc, argv, a)) {
+        usage();
+        return argc < 2 ? 0 : 1;
+    }
+    Paths paths = Paths::locate();
+    if (a.cmd == "boards") return cmd_boards(paths);
+    if (a.cmd == "check") return cmd_check(paths, a);
+    if (a.cmd == "run") return cmd_run(paths, a);
+    if (a.cmd == "version" || a.cmd == "--version") {
+        std::printf("vboard %s\n", VBOARD_VERSION);
+        return 0;
+    }
+    if (a.cmd == "help" || a.cmd == "--help" || a.cmd == "-h") {
+        usage();
+        return 0;
+    }
+    error("unknown command '%s'", a.cmd.c_str());
+    usage();
+    return 1;
+}

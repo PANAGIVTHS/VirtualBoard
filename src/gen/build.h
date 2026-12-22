@@ -1,0 +1,58 @@
+// Turning a project into a simulator binary: Verilator invocation, glue generation, build cache.
+#pragma once
+
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "common/util.h"
+#include "gen/project.h"
+
+namespace vb {
+
+// Where vboard's own files live (works from the build tree and from an install).
+struct Paths {
+    fs::path exe_dir;
+    fs::path boards_dir;
+    fs::path primitives_dir;
+    fs::path include_dir;  // contains runtime/model.h
+    fs::path runtime_lib;  // libvboard_rt.so / .dylib
+    fs::path cache_root;
+
+    static Paths locate();
+};
+
+struct BuildOptions {
+    int jobs = 0;           // 0 = number of CPUs
+    int threads = 1;        // Verilator --threads
+    bool trace = false;     // compile FST tracing support
+    bool force = false;     // ignore the cache
+    bool verbose = false;
+};
+
+struct BuildResult {
+    fs::path sim_exe;
+    fs::path work_dir;      // per-project cache directory
+    bool cached = false;
+    std::vector<std::string> verilator_warnings;
+};
+
+// Per-project cache directory (wiring files, saved switch state, build output).
+fs::path project_cache_dir(const Paths& paths, const Project& proj);
+
+std::optional<BuildResult> build_project(const Project& proj, const Paths& paths, const BuildOptions& opt,
+                                         std::string* err);
+
+// Port declarations parsed from a Verilator-generated model header.
+struct ModelPort {
+    std::string name;
+    std::string dir;  // in / out / inout
+    int width = 1;
+};
+std::vector<ModelPort> parse_model_header(const std::string& header_text);
+std::string generate_glue(const std::vector<ModelPort>& ports);
+
+// Run a command, capturing combined output into `log`; returns the exit status.
+int run_command(const std::string& cmd, std::string* log);
+
+}  // namespace vb

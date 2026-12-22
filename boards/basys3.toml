@@ -1,0 +1,129 @@
+# Digilent Basys 3, Artix-7 35T. Pins from the Digilent Basys-3 master XDC.
+name = "basys3"
+title = "Basys 3"
+part = "xc7a35tcpg236-1"
+
+[[clock]]
+name = "CLK100MHZ"
+pin = "W5"
+freq_mhz = 100
+
+[vga]   # 4 bits per channel, LSB first
+red   = ["G19", "H19", "J19", "N19"]
+green = ["J17", "H17", "G17", "D17"]
+blue  = ["N18", "L18", "K18", "J18"]
+hsync = "P19"
+vsync = "R19"
+
+[[switch]]
+pin = "V17"
+key = "1"
+[[switch]]
+pin = "V16"
+key = "2"
+[[switch]]
+pin = "W16"
+key = "3"
+[[switch]]
+pin = "W17"
+key = "4"
+[[switch]]
+pin = "W15"
+key = "5"
+[[switch]]
+pin = "V15"
+key = "6"
+[[switch]]
+pin = "W14"
+key = "7"
+[[switch]]
+pin = "W13"
+key = "8"
+[[switch]]
+pin = "V2"
+key = "9"
+[[switch]]
+pin = "T3"
+key = "0"
+[[switch]]
+pin = "T2"
+key = "q"
+[[switch]]
+pin = "R3"
+key = "w"
+[[switch]]
+pin = "W2"
+key = "e"
+[[switch]]
+pin = "U1"
+key = "r"
+[[switch]]
+pin = "T1"
+key = "t"
+[[switch]]
+pin = "R2"
+key = "y"
+
+[[button]]
+name = "btnC"
+pin = "U18"
+key = "space"
+[[button]]
+name = "btnU"
+pin = "T18"
+key = "up"
+[[button]]
+name = "btnL"
+pin = "W19"
+key = "left"
+[[button]]
+name = "btnR"
+pin = "T17"
+key = "right"
+[[button]]
+name = "btnD"
+pin = "U17"
+key = "down"
+
+[[led]]
+pin = "U16"
+[[led]]
+pin = "E19"
+[[led]]
+pin = "U19"
+[[led]]
+pin = "V19"
+[[led]]
+pin = "W18"
+[[led]]
+pin = "U15"
+[[led]]
+pin = "U14"
+[[led]]
+pin = "V14"
+[[led]]
+pin = "V13"
+[[led]]
+pin = "V3"
+[[led]]
+pin = "W3"
+[[led]]
+pin = "U3"
+[[led]]
+pin = "P3"
+[[led]]
+pin = "N3"
+[[led]]
+pin = "P1"
+[[led]]
+pin = "L1"
+
+[seven_seg]   # segments a, b, c, d, e, f, g, dp; anodes digit 0 (rightmost) first; all active low
+segments = ["W7", "W6", "U8", "V8", "U5", "V5", "U7", "V7"]
+anodes = ["U2", "U4", "V4", "W4"]
+active_low = true
+
+[uart]   # USB-UART bridge; tx = FPGA output to the PC, rx = FPGA input from the PC
+tx = "A18"
+rx = "B18"
+baud = 115200

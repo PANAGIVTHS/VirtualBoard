@@ -1,0 +1,50 @@
+// Project discovery: sources, XDC files, vboard.toml overrides and the top module.
+#pragma once
+
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "common/util.h"
+#include "gen/verilog_scan.h"
+#include "wiring/xdc.h"
+
+namespace vb {
+
+struct ProjectConfig {
+    std::string top;
+    std::string board;
+    std::vector<std::string> sources;  // directories or files, relative to project root
+    std::vector<std::string> exclude;  // directory names, paths or glob patterns
+    std::vector<std::string> xdc;
+    std::map<std::string, std::string> wire;
+    std::string vga_mode;
+    std::vector<std::string> verilator_args;
+    std::vector<std::string> defines;
+
+    static std::optional<ProjectConfig> load(const fs::path& file, std::string* err);
+};
+
+struct Project {
+    fs::path root;
+    bool has_config = false;
+    ProjectConfig cfg;
+    std::vector<fs::path> sources;  // files passed to Verilator (deduplicated by module)
+    std::vector<fs::path> skipped;  // files skipped because they only redefine modules
+    std::vector<fs::path> xdc_files;
+    std::vector<fs::path> include_dirs;
+    VerilogDB db;
+    std::string top;
+    std::string top_reason;
+    Xdc xdc;
+    std::vector<std::string> warnings;
+};
+
+// `top_override` (from --top) beats vboard.toml which beats auto-detection.
+std::optional<Project> discover_project(const fs::path& dir, const std::string& top_override, std::string* err);
+
+// Default exclusion rules (testbenches, Vivado run/sim output, netlist stubs).
+bool is_excluded_file(const fs::path& rel, const std::vector<std::string>& extra);
+
+}  // namespace vb

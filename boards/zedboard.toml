@@ -1,0 +1,80 @@
+# ZedBoard (Avnet / Digilent), Zynq-7020. Pins from the Digilent ZedBoard master XDC.
+# Only PL-side peripherals are modelled (the USB-UART is on the PS and is not available).
+name = "zedboard"
+title = "ZedBoard"
+part = "xc7z020clg484-1"
+
+[[clock]]
+name = "GCLK"
+pin = "Y9"
+freq_mhz = 100
+
+[vga]   # 4 bits per channel through a resistor ladder, LSB first
+red   = ["V20", "U20", "V19", "V18"]
+green = ["AB22", "AA22", "AB21", "AA21"]
+blue  = ["Y21", "Y20", "AB20", "AB19"]
+hsync = "AA19"
+vsync = "Y19"
+
+[[switch]]
+pin = "F22"
+key = "1"
+[[switch]]
+pin = "G22"
+key = "2"
+[[switch]]
+pin = "H22"
+key = "3"
+[[switch]]
+pin = "F21"
+key = "4"
+[[switch]]
+pin = "H19"
+key = "5"
+[[switch]]
+pin = "H18"
+key = "6"
+[[switch]]
+pin = "H17"
+key = "7"
+[[switch]]
+pin = "M15"
+key = "8"
+
+[[button]]
+name = "BTNC"
+pin = "P16"
+key = "space"
+[[button]]
+name = "BTNU"
+pin = "T18"
+key = "up"
+[[button]]
+name = "BTND"
+pin = "R16"
+key = "down"
+[[button]]
+name = "BTNL"
+pin = "N15"
+key = "left"
+[[button]]
+name = "BTNR"
+pin = "R18"
+key = "right"
+
+[[led]]
+pin = "T22"
+[[led]]
+pin = "T21"
+[[led]]
+pin = "U22"
+[[led]]
+pin = "U21"
+[[led]]
+pin = "V22"
+[[led]]
+pin = "W22"
+[[led]]
+pin = "U19"
+[[led]]
+pin = "U14"
