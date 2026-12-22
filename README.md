@@ -6,7 +6,7 @@ board (or let it guess). A window then shows the board's VGA screen, switches, b
 real RTL, cycle by cycle, through [Verilator](https://verilator.org).
 
 ```
-vboard run path/to/project --board basys3
+vboard run                     # in your project folder; or: vboard run path/to/project
 ```
 
 No glue code is needed. The wiring comes from the project's own `.xdc` (`PACKAGE_PIN`) plus a
@@ -31,19 +31,31 @@ See [spec.md](spec.md) for the full design and roadmap.
 | Presets: ZedBoard, Nexys A7-100T, Basys 3 | done |
 | Button contact bounce, RAMB36E1, XPM memories, clk_wiz `.xci`, DSP48E1 | not yet (M3/M4) |
 
-## Build
+## Install
 
-Requirements: Verilator ≥ 5.0 on `PATH`, a C++17 compiler, CMake ≥ 3.16, SDL2 (with its CMake
-config, e.g. `libsdl2-dev` on Debian/Ubuntu or `brew install sdl2`). Dear ImGui, toml++ and
-stb_image_write are vendored in `third_party/`.
+You need Verilator ≥ 5.0, CMake, a C++ compiler and SDL2:
 
 ```
-cmake -B build
-cmake --build build -j
-cmake --install build --prefix ~/.local     # optional; the build tree works as is
+sudo apt install verilator cmake g++ libsdl2-dev      # Debian / Ubuntu / WSL2
+brew install verilator cmake sdl2                     # macOS
 ```
 
-If SDL2 is somewhere unusual, pass `-DSDL2_DIR=<prefix>/lib/cmake/SDL2`.
+Then, once:
+
+```
+git clone <this repo> && cd vboard && ./install.sh
+```
+
+This installs the `vboard` command into `~/.local/bin` (pass another prefix as the first
+argument). After that, from any project folder:
+
+```
+cd path/to/my-project
+vboard run
+```
+
+Developers can also build in place with `cmake -B build && cmake --build build -j` and use
+`build/vboard`.
 
 ## Usage
 
