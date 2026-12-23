@@ -17,10 +17,10 @@ if [ ${#missing[@]} -gt 0 ]; then
     exit 1
 fi
 
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" -DVBOARD_BUILD_TESTS=OFF \
+cmake -S . -B build-install -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" -DVBOARD_BUILD_TESTS=OFF \
     || { echo; echo "CMake failed. Is SDL2 installed? (apt install libsdl2-dev / brew install sdl2)"; exit 1; }
-cmake --build build -j
-cmake --install build
+cmake --build build-install -j
+cmake --install build-install
 
 echo
 echo "Installed: $PREFIX/bin/vboard"

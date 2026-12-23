@@ -24,6 +24,11 @@ for f in "$OUT"/v/*.png; do
     nf=$((nf + 1))
     cmp -s "$f" "$OUT/c/$(basename "$f")" || { diffs=1; echo "    frame $(basename "$f") differs" >> "$OUT/d.txt"; }
 done
+if grep -q "falling back to the default Verilator backend" "$OUT/c.txt"; then
+    why=$(grep -m1 "warning: --cxxrtl: " "$OUT/c.txt" | sed 's/.*warning: --cxxrtl: //')
+    echo "FALLBACK $name (CXXRTL not used: $why)"
+    exit 0
+fi
 if [ $diffs = 0 ]; then
     echo "IDENTICAL $name ($nf frames + text)  verilator: ${tv#simulated }  |  cxxrtl: ${tc#simulated }"
     exit 0

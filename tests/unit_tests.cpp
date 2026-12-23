@@ -209,6 +209,7 @@ static void test_exclusion() {
     CHECK(!is_excluded_file("Source/VGA/VGAController.v", {}));
     CHECK(is_excluded_file("Source/old/x.v", {"old"}));
     CHECK(is_excluded_file("Source/x_old.v", {"*_old.v"}));
+    CHECK(is_excluded_file("vboard/primitives/MY_IP.sv", {}));
 }
 
 static void test_model_header() {

@@ -1,4 +1,6 @@
 // vboard command line: run / check / boards.
+#include <signal.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -35,8 +37,6 @@ void usage() {
         "  --uart-send TEXT   type TEXT into the UART (\\n, \\r escapes)\n"
         "  --ps2-type KEYS    type on the PS/2 keyboard, e.g. 'w{up}{enter}'\n"
         "  --time-ms T        (headless) simulated time limit\n"
-        "  --threads N        Verilator model threads (default 1)\n"
-        "  --rebuild          ignore the build cache\n"
         "  --cxxrtl           EXPERIMENTAL: compile with Yosys CXXRTL instead of Verilator (often several\n"
         "                     times faster; needs yosys + yosys-config; less battle-tested)\n"
         "  --fast-edges       ~1.3x faster: replay falling edges that only touch bookkeeping\n"
@@ -48,9 +48,8 @@ void usage() {
 struct Args {
     std::string cmd, dir, board, top, trace, dump, frames, time_ms;
     std::vector<std::string> sets, ats, uart_send, ps2_type;
-    bool headless = false, fast = false, realtime = false, rebuild = false, verbose = false, fast_edges = false,
+    bool headless = false, fast = false, realtime = false, verbose = false, fast_edges = false,
          cxxrtl = false;
-    int threads = 1;
 };
 
 bool parse_args(int argc, char** argv, Args& a) {
@@ -80,8 +79,6 @@ bool parse_args(int argc, char** argv, Args& a) {
         else if (s == "--fast-edges") a.fast_edges = true;
         else if (s == "--cxxrtl") a.cxxrtl = true;
         else if (s == "--realtime") a.realtime = true;
-        else if (s == "--rebuild") a.rebuild = true;
-        else if (s == "--threads") a.threads = std::max(1, std::atoi(val().c_str()));
         else if (s == "-v" || s == "--verbose") a.verbose = true;
         else if (s == "-h" || s == "--help") return false;
         else if (!s.empty() && s[0] == '-') {
@@ -307,9 +304,11 @@ int cmd_run(const Paths& paths, const Args& a) {
         return 1;
     }
     BuildOptions bo;
-    bo.force = a.rebuild;
-    bo.trace = !a.trace.empty();
-    bo.threads = a.threads;
+    bo.work_dir = make_work_dir(p->proj);
+    if (bo.work_dir.empty()) {
+        error("cannot create a temporary build folder");
+        return 1;
+    }    bo.trace = !a.trace.empty();
     bo.verbose = a.verbose;
     bo.cxxrtl = a.cxxrtl;
     if (a.cxxrtl) {
@@ -332,9 +331,10 @@ int cmd_run(const Paths& paths, const Args& a) {
     }
     if (!res) {
         error("%s", err.c_str());
+        info("build folder kept for its logs: %s", bo.work_dir.c_str());
         return 1;
     }
-    info("%s", res->cached ? "using cached build" : "build done");
+    info("build done");
     if (a.verbose)
         for (auto& w : res->verilator_warnings) info("%s", w.c_str());
 
@@ -356,7 +356,8 @@ int cmd_run(const Paths& paths, const Args& a) {
     for (auto& s : a.ats) argv_s.insert(argv_s.end(), {"--at", s});
     for (auto& s : a.uart_send) argv_s.insert(argv_s.end(), {"--uart-send", s});
     for (auto& s : a.ps2_type) argv_s.insert(argv_s.end(), {"--ps2-type", s});
-    if (!a.headless) argv_s.insert(argv_s.end(), {"--state", (res->work_dir / "switches.txt").string()});
+    fs::path state = project_state_file(p->proj);
+    if (!a.headless && !state.empty()) argv_s.insert(argv_s.end(), {"--state", state.string()});
 
     // $readmemh paths resolve from the project directory (or the run directory with links to
     // memory files referenced by name only, see prepare_run_dir).
@@ -366,9 +367,31 @@ int cmd_run(const Paths& paths, const Args& a) {
     for (auto& s : argv_s) argv_c.push_back(s.data());
     argv_c.push_back(nullptr);
     std::fflush(stdout);
-    execv(argv_c[0], argv_c.data());
-    error("cannot start %s: %s", argv_c[0], std::strerror(errno));
-    return 1;
+    std::fflush(stderr);
+
+    // Run the simulator as a child so the temporary build folder can be removed afterwards.
+    // Ctrl-C goes to the whole process group: the simulator handles it, vboard waits and cleans up.
+    pid_t pid = fork();
+    if (pid == 0) {
+        execv(argv_c[0], argv_c.data());
+        std::fprintf(stderr, "vboard: error: cannot start %s: %s\n", argv_c[0], std::strerror(errno));
+        _exit(127);
+    }
+    int rc = 1;
+    if (pid > 0) {
+        signal(SIGINT, SIG_IGN);
+        signal(SIGTERM, SIG_IGN);
+        int st = 0;
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+        }
+        rc = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+    } else {
+        error("cannot start the simulator: %s", std::strerror(errno));
+    }
+    std::error_code ec;
+    if (std::getenv("VBOARD_KEEP_BUILD")) info("build folder kept: %s", bo.work_dir.c_str());
+    else fs::remove_all(bo.work_dir, ec);
+    return rc;
 }
 
 }  // namespace

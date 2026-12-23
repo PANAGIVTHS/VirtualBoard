@@ -85,7 +85,6 @@ if(VBOARD_BUILD_TESTS)
   target_link_libraries(vboard_unit_tests PRIVATE vboard_core)
   add_test(NAME unit COMMAND vboard_unit_tests)
   add_test(NAME golden
-    COMMAND ${CMAKE_COMMAND} -E env VBOARD_CACHE=${CMAKE_CURRENT_BINARY_DIR}/test-cache
-            ${CMAKE_CURRENT_SOURCE_DIR}/tests/golden.sh $<TARGET_FILE:vboard> ${CMAKE_CURRENT_SOURCE_DIR})
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/golden.sh $<TARGET_FILE:vboard> ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(golden PROPERTIES TIMEOUT 900)
 endif()

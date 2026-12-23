@@ -7,6 +7,9 @@
 #include <set>
 #include <thread>
 
+#include <stdlib.h>
+#include <unistd.h>
+
 #include "vboard_config.h"
 
 #if defined(__APPLE__)
@@ -46,15 +49,6 @@ Paths Paths::locate() {
         p.runtime_lib = p.exe_dir / VBOARD_RT_LIB_NAME;
     }
     if (const char* d = std::getenv("VBOARD_BOARDS")) p.boards_dir = d;
-    if (const char* c = std::getenv("VBOARD_CACHE")) {
-        p.cache_root = c;
-    } else if (const char* x = std::getenv("XDG_CACHE_HOME")) {
-        p.cache_root = fs::path(x) / "vboard";
-    } else if (const char* h = std::getenv("HOME")) {
-        p.cache_root = fs::path(h) / ".cache" / "vboard";
-    } else {
-        p.cache_root = fs::temp_directory_path(ec) / "vboard";
-    }
     return p;
 }
 
@@ -97,10 +91,25 @@ fs::path find_standin(const std::vector<fs::path>& dirs, const std::string& modu
     return {};
 }
 
-fs::path project_cache_dir(const Paths& paths, const Project& proj) {
+static std::string safe_name(const Project& proj) {
     std::string name;
     for (char c : proj.root.filename().string()) name += std::isalnum(static_cast<unsigned char>(c)) ? c : '_';
-    return paths.cache_root / (name + "-" + hex64(fnv1a(proj.root.string())).substr(0, 10));
+    return name.empty() ? "project" : name;
+}
+
+fs::path make_work_dir(const Project& proj) {
+    std::error_code ec;
+    std::string tmpl = (fs::temp_directory_path(ec) / ("vboard-" + safe_name(proj) + "-XXXXXX")).string();
+    std::vector<char> buf(tmpl.begin(), tmpl.end());
+    buf.push_back(0);
+    if (!mkdtemp(buf.data())) return {};
+    return fs::path(buf.data());
+}
+
+fs::path project_state_file(const Project& proj) {
+    fs::path base = user_config_dir();
+    if (base.empty()) return {};
+    return base / "state" / (safe_name(proj) + "-" + hex64(fnv1a(proj.root.string())).substr(0, 10) + ".txt");
 }
 
 int run_command(const std::string& cmd, std::string* log) {
@@ -239,28 +248,14 @@ int main(int argc, char** argv) { return vb::sim_main(argc, argv, &make_model); 
     return s;
 }
 
-static uint64_t hash_file(uint64_t h, const fs::path& p) {
-    h = fnv1a(p.string(), h);
-    if (auto t = read_file(p)) h = fnv1a(*t, h);
-    return h;
-}
 
-static uint64_t hash_dir(uint64_t h, const fs::path& d) {
-    std::error_code ec;
-    std::vector<fs::path> files;
-    for (auto& e : fs::recursive_directory_iterator(d, ec))
-        if (e.is_regular_file(ec)) files.push_back(e.path());
-    std::sort(files.begin(), files.end());
-    for (auto& f : files) h = hash_file(h, f);
-    return h;
-}
 
 std::optional<BuildResult> build_project(const Project& proj, const Paths& paths, const BuildOptions& opt,
                                          std::string* err) {
     if (opt.cxxrtl) return build_project_cxxrtl(proj, paths, opt, err);
     std::error_code ec;
     BuildResult res;
-    res.work_dir = project_cache_dir(paths, proj);
+    res.work_dir = opt.work_dir;
     {
         std::vector<std::string> notes;
         res.run_dir = prepare_run_dir(proj, res.work_dir / "run", &notes);
@@ -295,10 +290,6 @@ std::optional<BuildResult> build_project(const Project& proj, const Paths& paths
         args.push_back("-y");
         args.push_back(d.string());
     }
-    if (opt.threads > 1) {
-        args.push_back("--threads");
-        args.push_back(std::to_string(opt.threads));
-    }
     if (opt.trace) args.push_back("--trace-fst");
     for (auto& d : proj.include_dirs) args.push_back("-I" + d.string());
     for (auto& d : proj.cfg.defines) args.push_back("-D" + d);
@@ -317,30 +308,6 @@ std::optional<BuildResult> build_project(const Project& proj, const Paths& paths
     std::string cmd_sv;
     for (auto& a : args) cmd_sv += shell_quote(a) + " ";
     std::string cmd = shell_quote(args[0]) + " +1364-2005ext+v +1800-2017ext+sv " + cmd_sv.substr(shell_quote(args[0]).size() + 1);
-
-    // Cache key: everything that influences the binary.
-    uint64_t h = fnv1a(VBOARD_VERSION "-glue7");
-    h = fnv1a(vver, h);
-    h = fnv1a(cmd, h);
-    for (auto& s : proj.sources) h = hash_file(h, s);
-    for (auto& d : proj.include_dirs)
-        for (auto& e : fs::directory_iterator(d, ec)) {
-            auto ext = lower(e.path().extension().string());
-            if (ext == ".vh" || ext == ".svh") h = hash_file(h, e.path());
-        }
-    for (auto& d : prim_dirs) h = hash_dir(h, d);
-    h = hash_file(h, paths.include_dir / "runtime" / "model.h");
-    h = hash_file(h, paths.include_dir / "runtime" / "glue_support.h");
-    // The runtime is a shared library with a stable interface (model.h), so rebuilding it does not
-    // require re-Verilating; only its path (baked into the rpath) is part of the key.
-    std::string key = hex64(h);
-    fs::path stamp = res.work_dir / "build.stamp";
-    auto old = read_file(stamp);
-    if (!opt.force && old && trim(*old) == key && fs::exists(res.sim_exe, ec)) {
-        res.cached = true;
-        return res;
-    }
-    fs::remove(stamp, ec);
 
     if (!fs::exists(glue, ec)) write_file(glue, "// placeholder, replaced after Verilation\n");
 
@@ -405,7 +372,6 @@ std::optional<BuildResult> build_project(const Project& proj, const Paths& paths
         }
         return std::nullopt;
     }
-    write_file(stamp, key + "\n");
     return res;
 }
 

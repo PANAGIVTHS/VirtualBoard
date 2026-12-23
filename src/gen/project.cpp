@@ -74,6 +74,8 @@ bool is_excluded_file(const fs::path& rel, const std::vector<std::string>& extra
     for (const char* suf : {"_stub", "_sim_netlist", "_funcsim", "_timesim"})
         if (ends_with(stem, suf)) return true;
     std::string relstr = rel.generic_string();
+    // vboard's own add-on folders are not design sources (stand-ins are used only when needed)
+    if (starts_with(relstr, "vboard/primitives/") || starts_with(relstr, "vboard/boards/")) return true;
     for (auto& part : rel.parent_path()) {
         std::string p = lower(part.string());
         if (p.empty()) continue;

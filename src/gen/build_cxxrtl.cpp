@@ -330,17 +330,12 @@ std::string fix_const_vs_cell_drivers(const std::string& rtlil, std::vector<std:
     return out;
 }
 
-static uint64_t hash_text_file(uint64_t h, const fs::path& p) {
-    h = fnv1a(p.string(), h);
-    if (auto t = read_file(p)) h = fnv1a(*t, h);
-    return h;
-}
 
 std::optional<BuildResult> build_project_cxxrtl(const Project& proj, const Paths& paths, const BuildOptions& opt,
                                                 std::string* err) {
     std::error_code ec;
     BuildResult res;
-    res.work_dir = project_cache_dir(paths, proj);
+    res.work_dir = opt.work_dir;
     fs::path dir = res.work_dir / "cxxrtl";
     {
         std::vector<std::string> notes;
@@ -350,6 +345,19 @@ std::optional<BuildResult> build_project_cxxrtl(const Project& proj, const Paths
     fs::create_directories(dir, ec);
     res.sim_exe = dir / "vsim";
 
+    // CXXRTL has no tri-state (z) values, so bidirectional top-level ports (open-collector PS/2,
+    // I2C, ...) cannot be simulated exactly.
+    {
+        auto it = proj.db.modules.find(proj.top);
+        if (it != proj.db.modules.end())
+            for (auto& port : it->second.ports)
+                if (port.dir == "inout") {
+                    if (err)
+                        *err = "the design has bidirectional (inout) ports such as " + port.name +
+                               ", which the CXXRTL backend cannot model (no tri-state)";
+                    return std::nullopt;
+                }
+    }
     std::string inc = find_cxxrtl_include(err);
     if (inc.empty()) return std::nullopt;
     std::string yver;
@@ -384,9 +392,11 @@ std::optional<BuildResult> build_project_cxxrtl(const Project& proj, const Paths
         std::string s;
         for (auto& f : proj.sources) {
             bool sv = all_sv || lower(f.extension().string()) == ".sv";
-            s += "read_verilog -defer" + std::string(sv ? " -sv" : "") + inc_args + " " + yq(f.string()) + "\n";
+            // -nosynthesis: Yosys would otherwise define SYNTHESIS, which Verilator does not, and
+            // designs with `ifdef SYNTHESIS` would then simulate different code on each backend.
+            s += "read_verilog -defer -nosynthesis" + std::string(sv ? " -sv" : "") + inc_args + " " + yq(f.string()) + "\n";
         }
-        for (auto& f : standins) s += "read_verilog -defer -sv " + yq(f.string()) + "\n";
+        for (auto& f : standins) s += "read_verilog -defer -nosynthesis -sv " + yq(f.string()) + "\n";
         s += "hierarchy -check -top " + proj.top + "\n";
         s += "proc\n";
         s += "write_rtlil " + yq((dir / "elaborated.il").string()) + "\n";
@@ -411,29 +421,6 @@ std::optional<BuildResult> build_project_cxxrtl(const Project& proj, const Paths
     // -g2: debug info for every public wire, so combinational outputs are reachable as ports
     // too (-g1 only covers state). Evaluation speed is the same.
     script2 += "write_cxxrtl -g2 " + yq((dir / "vboard_design.cc").string()) + "\n";
-
-    // Cache key
-    uint64_t h = fnv1a(VBOARD_VERSION "-cxxrtl12");
-    h = fnv1a(script2, h);
-    h = fnv1a(trim(yver), h);
-    h = fnv1a(script(false), h);
-    for (auto& s : proj.sources) h = hash_text_file(h, s);
-    for (auto& f : standins) h = hash_text_file(h, f);
-    h = hash_text_file(h, paths.include_dir / "runtime" / "model.h");
-    // Memory initialisation files are read by Yosys at build time, so they are part of the key.
-    for (auto& e : fs::recursive_directory_iterator(proj.root, fs::directory_options::skip_permission_denied, ec)) {
-        auto ext = lower(e.path().extension().string());
-        if (ext == ".mem" || ext == ".hex" || ext == ".coe" || ext == ".data" || ext == ".bin")
-            h = hash_text_file(h, e.path());
-    }
-    std::string key = hex64(h);
-    fs::path stamp = dir / "build.stamp";
-    auto old = read_file(stamp);
-    if (!opt.force && old && trim(*old) == key && fs::exists(res.sim_exe, ec)) {
-        res.cached = true;
-        return res;
-    }
-    fs::remove(stamp, ec);
 
     // Yosys runs in the project directory so $readmemh paths resolve like in the simulator.
     info("yosys: converting %s to C++ (experimental CXXRTL backend) ...", proj.top.c_str());
@@ -499,6 +486,21 @@ std::optional<BuildResult> build_project_cxxrtl(const Project& proj, const Paths
             return std::nullopt;
         }
     }
+    // CXXRTL recomputes all combinational logic on every edge, where Verilator only recomputes
+    // what changed. Designs with very large combinational logic can therefore be much slower.
+    if (design) {
+        auto b = design->find("::eval(performer");
+        size_t lines = 0;
+        if (b != std::string::npos) {
+            auto e = design->find("\n}\n", b);
+            lines = static_cast<size_t>(std::count(design->begin() + static_cast<long>(b),
+                                                   design->begin() + static_cast<long>(e == std::string::npos ? design->size() : e), '\n'));
+        }
+        if (lines > 10000)
+            warn("this design has a very large combinational part (%zu lines of generated evaluation code); "
+                 "CXXRTL recomputes it on every clock edge and is likely slower than the default backend here",
+                 lines);
+    }
     auto ff = cxxrtl_fast_fall_ports(design ? *design : "");
     for (auto& f : ff) info("clock %s: falling edges skipped (proven no-op)", f.first.c_str());
     write_file_if_changed(dir / "vboard_glue.cpp", generate_cxxrtl_glue(ff));
@@ -521,7 +523,6 @@ std::optional<BuildResult> build_project_cxxrtl(const Project& proj, const Paths
         }
         return std::nullopt;
     }
-    write_file(stamp, key + "\n");
     return res;
 }
 

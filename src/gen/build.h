@@ -1,4 +1,4 @@
-// Turning a project into a simulator binary: Verilator invocation, glue generation, build cache.
+// Turning a project into a simulator binary: Verilator invocation and glue generation.
 #pragma once
 
 #include <optional>
@@ -17,25 +17,22 @@ struct Paths {
     fs::path primitives_dir;
     fs::path include_dir;  // contains runtime/model.h
     fs::path runtime_lib;  // libvboard_rt.so / .dylib
-    fs::path cache_root;
 
     static Paths locate();
 };
 
 struct BuildOptions {
     int jobs = 0;           // 0 = number of CPUs
-    int threads = 1;        // Verilator --threads
     bool trace = false;     // compile FST tracing support
-    bool force = false;     // ignore the cache
     bool verbose = false;
     bool cxxrtl = false;    // experimental Yosys CXXRTL backend instead of Verilator
+    fs::path work_dir;      // where to build (see make_work_dir); required
 };
 
 struct BuildResult {
     fs::path sim_exe;
     fs::path run_dir;       // where to start the simulator ($readmem paths resolve from here)
-    fs::path work_dir;      // per-project cache directory
-    bool cached = false;
+    fs::path work_dir;      // the build folder (BuildOptions::work_dir)
     std::vector<std::string> verilator_warnings;
 };
 
@@ -50,8 +47,10 @@ fs::path user_config_dir();
 // The stand-in file for a module, or empty.
 fs::path find_standin(const std::vector<fs::path>& dirs, const std::string& module);
 
-// Per-project cache directory (wiring files, saved switch state, build output).
-fs::path project_cache_dir(const Paths& paths, const Project& proj);
+// Fresh temporary build folder for one run (nothing is cached between runs; the caller deletes it).
+fs::path make_work_dir(const Project& proj);
+// Where the switch positions of a project are remembered between runs.
+fs::path project_state_file(const Project& proj);
 
 std::optional<BuildResult> build_project(const Project& proj, const Paths& paths, const BuildOptions& opt,
                                          std::string* err);
